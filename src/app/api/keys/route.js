@@ -19,7 +19,7 @@ export async function GET() {
 export async function POST(request) {
   try {
     const body = await request.json();
-    const { name } = body;
+    const { name, rateLimitPerMinute, dailyQuotaUsd, monthlyQuotaUsd, allowedProviders, groupName } = body;
 
     if (!name) {
       return NextResponse.json({ error: "Name is required" }, { status: 400 });
@@ -27,13 +27,24 @@ export async function POST(request) {
 
     // Always get machineId from server
     const machineId = await getConsistentMachineId();
-    const apiKey = await createApiKey(name, machineId);
+    const apiKey = await createApiKey(name, machineId, {
+      rateLimitPerMinute: rateLimitPerMinute || null,
+      dailyQuotaUsd: dailyQuotaUsd || null,
+      monthlyQuotaUsd: monthlyQuotaUsd || null,
+      allowedProviders: Array.isArray(allowedProviders) && allowedProviders.length ? allowedProviders : null,
+      groupName: groupName || null,
+    });
 
     return NextResponse.json({
       key: apiKey.key,
       name: apiKey.name,
       id: apiKey.id,
       machineId: apiKey.machineId,
+      rateLimitPerMinute: apiKey.rateLimitPerMinute,
+      dailyQuotaUsd: apiKey.dailyQuotaUsd,
+      monthlyQuotaUsd: apiKey.monthlyQuotaUsd,
+      allowedProviders: apiKey.allowedProviders,
+      groupName: apiKey.groupName,
     }, { status: 201 });
   } catch (error) {
     console.log("Error creating key:", error);

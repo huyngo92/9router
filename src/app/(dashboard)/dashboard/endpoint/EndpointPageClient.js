@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import PropTypes from "prop-types";
-import { Card, Button, Input, Modal, CardSkeleton, Toggle, ConfirmModal } from "@/shared/components";
+import { Card, Button, Input, Modal, CardSkeleton, Toggle, ConfirmModal, Badge } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
+import { AI_PROVIDERS } from "@/shared/constants/providers";
 import {
   TUNNEL_BENEFITS,
   TUNNEL_PING_INTERVAL_MS,
@@ -17,13 +18,112 @@ import EndpointRow from "./components/EndpointRow";
 import StatusAlert from "./components/StatusAlert";
 import Tooltip from "./components/Tooltip";
 import SecurityWarning from "./components/SecurityWarning";
+
+function EditKeyLimitsForm({ keyRecord, providerOptions, onSave, onCancel }) {
+  const [groupName, setGroupName] = useState(keyRecord.groupName || "");
+  const [rateLimit, setRateLimit] = useState(keyRecord.rateLimitPerMinute ?? "");
+  const [dailyQuota, setDailyQuota] = useState(keyRecord.dailyQuotaUsd ?? "");
+  const [monthlyQuota, setMonthlyQuota] = useState(keyRecord.monthlyQuotaUsd ?? "");
+  const [allowedProviders, setAllowedProviders] = useState(keyRecord.allowedProviders || []);
+
+  const handleSave = () => {
+    onSave({
+      groupName: groupName || null,
+      rateLimitPerMinute: rateLimit !== "" ? Number(rateLimit) : null,
+      dailyQuotaUsd: dailyQuota !== "" ? Number(dailyQuota) : null,
+      monthlyQuotaUsd: monthlyQuota !== "" ? Number(monthlyQuota) : null,
+      allowedProviders,
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Input
+        label="Group / Department (optional)"
+        value={groupName}
+        onChange={(e) => setGroupName(e.target.value)}
+        placeholder="Engineering"
+      />
+      <div className="grid grid-cols-3 gap-2">
+        <Input
+          label="Rate limit (req/min)"
+          type="number"
+          min="0"
+          value={rateLimit}
+          onChange={(e) => setRateLimit(e.target.value)}
+          placeholder="Unlimited"
+        />
+        <Input
+          label="Daily quota ($)"
+          type="number"
+          min="0"
+          step="0.01"
+          value={dailyQuota}
+          onChange={(e) => setDailyQuota(e.target.value)}
+          placeholder="Unlimited"
+        />
+        <Input
+          label="Monthly quota ($)"
+          type="number"
+          min="0"
+          step="0.01"
+          value={monthlyQuota}
+          onChange={(e) => setMonthlyQuota(e.target.value)}
+          placeholder="Unlimited"
+        />
+      </div>
+      <div>
+        <p className="text-sm font-medium mb-2">Allowed providers (empty = all)</p>
+        <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+          {providerOptions.map((p) => {
+            const active = allowedProviders.includes(p.id);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setAllowedProviders((prev) =>
+                  active ? prev.filter((x) => x !== p.id) : [...prev, p.id]
+                )}
+                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                  active ? "bg-primary text-white border-primary" : "border-border-subtle text-text-muted hover:text-text-main"
+                }`}
+              >
+                {p.name || p.id}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <Button onClick={handleSave} fullWidth>Save</Button>
+        <Button onClick={onCancel} variant="ghost" fullWidth>Cancel</Button>
+      </div>
+    </div>
+  );
+}
+
+EditKeyLimitsForm.propTypes = {
+  keyRecord: PropTypes.object.isRequired,
+  providerOptions: PropTypes.array.isRequired,
+  onSave: PropTypes.func.isRequired,
+  onCancel: PropTypes.func.isRequired,
+};
+
 export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
+  const [newKeyRateLimit, setNewKeyRateLimit] = useState("");
+  const [newKeyDailyQuota, setNewKeyDailyQuota] = useState("");
+  const [newKeyMonthlyQuota, setNewKeyMonthlyQuota] = useState("");
+  const [newKeyAllowedProviders, setNewKeyAllowedProviders] = useState([]);
+  const [newKeyGroupName, setNewKeyGroupName] = useState("");
   const [createdKey, setCreatedKey] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
+  const [editingKey, setEditingKey] = useState(null); // key object being edited, or null
+
+  const providerOptions = Object.values(AI_PROVIDERS).filter((p) => !p.hidden);
 
   const [requireApiKey, setRequireApiKey] = useState(false);
   const [requireLogin, setRequireLogin] = useState(true);
@@ -607,6 +707,15 @@ export default function APIPageClient({ machineId }) {
     }
   };
 
+  const resetNewKeyForm = () => {
+    setNewKeyName("");
+    setNewKeyRateLimit("");
+    setNewKeyDailyQuota("");
+    setNewKeyMonthlyQuota("");
+    setNewKeyAllowedProviders([]);
+    setNewKeyGroupName("");
+  };
+
   const handleCreateKey = async () => {
     if (!newKeyName.trim()) return;
 
@@ -614,18 +723,42 @@ export default function APIPageClient({ machineId }) {
       const res = await fetch("/api/keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newKeyName }),
+        body: JSON.stringify({
+          name: newKeyName,
+          rateLimitPerMinute: newKeyRateLimit ? Number(newKeyRateLimit) : null,
+          dailyQuotaUsd: newKeyDailyQuota ? Number(newKeyDailyQuota) : null,
+          monthlyQuotaUsd: newKeyMonthlyQuota ? Number(newKeyMonthlyQuota) : null,
+          allowedProviders: newKeyAllowedProviders,
+          groupName: newKeyGroupName || null,
+        }),
       });
       const data = await res.json();
 
       if (res.ok) {
         setCreatedKey(data.key);
         await fetchData();
-        setNewKeyName("");
+        resetNewKeyForm();
         setShowAddModal(false);
       }
     } catch (error) {
       console.log("Error creating key:", error);
+    }
+  };
+
+  const handleUpdateKeyLimits = async (id, patch) => {
+    try {
+      const res = await fetch(`/api/keys/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setKeys((prev) => prev.map((k) => (k.id === id ? data.key : k)));
+        setEditingKey(null);
+      }
+    } catch (error) {
+      console.log("Error updating key limits:", error);
     }
   };
 
@@ -1027,8 +1160,24 @@ export default function APIPageClient({ machineId }) {
                   {key.isActive === false && (
                     <p className="text-xs text-orange-500 mt-1">Paused</p>
                   )}
+                  <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                    {key.groupName && <Badge size="sm" variant="primary">{key.groupName}</Badge>}
+                    {key.rateLimitPerMinute && <Badge size="sm">{key.rateLimitPerMinute} req/min</Badge>}
+                    {key.dailyQuotaUsd && <Badge size="sm">${key.dailyQuotaUsd}/day</Badge>}
+                    {key.monthlyQuotaUsd && <Badge size="sm">${key.monthlyQuotaUsd}/mo</Badge>}
+                    {key.allowedProviders?.length > 0 && (
+                      <Badge size="sm" variant="info">{key.allowedProviders.join(", ")}</Badge>
+                    )}
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setEditingKey(key)}
+                    className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all"
+                    title="Edit limits"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">tune</span>
+                  </button>
                   <Toggle
                     size="sm"
                     checked={key.isActive ?? true}
@@ -1067,7 +1216,7 @@ export default function APIPageClient({ machineId }) {
         title="Create API Key"
         onClose={() => {
           setShowAddModal(false);
-          setNewKeyName("");
+          resetNewKeyForm();
         }}
       >
         <div className="flex flex-col gap-4">
@@ -1077,6 +1226,62 @@ export default function APIPageClient({ machineId }) {
             onChange={(e) => setNewKeyName(e.target.value)}
             placeholder="Production Key"
           />
+          <Input
+            label="Group / Department (optional)"
+            value={newKeyGroupName}
+            onChange={(e) => setNewKeyGroupName(e.target.value)}
+            placeholder="Engineering"
+          />
+          <div className="grid grid-cols-3 gap-2">
+            <Input
+              label="Rate limit (req/min)"
+              type="number"
+              min="0"
+              value={newKeyRateLimit}
+              onChange={(e) => setNewKeyRateLimit(e.target.value)}
+              placeholder="Unlimited"
+            />
+            <Input
+              label="Daily quota ($)"
+              type="number"
+              min="0"
+              step="0.01"
+              value={newKeyDailyQuota}
+              onChange={(e) => setNewKeyDailyQuota(e.target.value)}
+              placeholder="Unlimited"
+            />
+            <Input
+              label="Monthly quota ($)"
+              type="number"
+              min="0"
+              step="0.01"
+              value={newKeyMonthlyQuota}
+              onChange={(e) => setNewKeyMonthlyQuota(e.target.value)}
+              placeholder="Unlimited"
+            />
+          </div>
+          <div>
+            <p className="text-sm font-medium mb-2">Allowed providers (empty = all)</p>
+            <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+              {providerOptions.map((p) => {
+                const active = newKeyAllowedProviders.includes(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setNewKeyAllowedProviders((prev) =>
+                      active ? prev.filter((x) => x !== p.id) : [...prev, p.id]
+                    )}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                      active ? "bg-primary text-white border-primary" : "border-border-subtle text-text-muted hover:text-text-main"
+                    }`}
+                  >
+                    {p.name || p.id}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <div className="flex gap-2">
             <Button onClick={handleCreateKey} fullWidth disabled={!newKeyName.trim()}>
               Create
@@ -1084,7 +1289,7 @@ export default function APIPageClient({ machineId }) {
             <Button
               onClick={() => {
                 setShowAddModal(false);
-                setNewKeyName("");
+                resetNewKeyForm();
               }}
               variant="ghost"
               fullWidth
@@ -1093,6 +1298,22 @@ export default function APIPageClient({ machineId }) {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* Edit Key Limits Modal */}
+      <Modal
+        isOpen={!!editingKey}
+        title={`Edit Limits — ${editingKey?.name || ""}`}
+        onClose={() => setEditingKey(null)}
+      >
+        {editingKey && (
+          <EditKeyLimitsForm
+            keyRecord={editingKey}
+            providerOptions={providerOptions}
+            onSave={(patch) => handleUpdateKeyLimits(editingKey.id, patch)}
+            onCancel={() => setEditingKey(null)}
+          />
+        )}
       </Modal>
 
       {/* Created Key Modal */}

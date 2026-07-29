@@ -1,4 +1,4 @@
-import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
+import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getApiKeyByValue, checkAndConsumeRateLimit, checkQuota } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
@@ -316,4 +316,33 @@ export function extractApiKey(request) {
 export async function isValidApiKey(apiKey) {
   if (!apiKey) return false;
   return await validateApiKey(apiKey);
+}
+
+/**
+ * Enforce per-key rate limit (req/min), daily/monthly USD quota, and provider allowlist.
+ * Called once per request, right after the model/provider is resolved.
+ * @param {string} apiKey - raw API key string from the request (null = local/no-key mode, always allowed)
+ * @param {string} provider - resolved provider id for this request
+ * @returns {Promise<{ allowed: true } | { allowed: false, status: number, message: string, retryAfterSec?: number }>}
+ */
+export async function checkApiKeyLimits(apiKey, provider) {
+  if (!apiKey) return { allowed: true };
+  const record = await getApiKeyByValue(apiKey);
+  if (!record) return { allowed: true }; // unknown/legacy key format — isValidApiKey already gated existence when required
+
+  if (record.allowedProviders && record.allowedProviders.length > 0 && !record.allowedProviders.includes(provider)) {
+    return { allowed: false, status: 403, message: `API key not allowed to use provider "${provider}"` };
+  }
+
+  const rl = checkAndConsumeRateLimit(record.id, record.rateLimitPerMinute);
+  if (!rl.allowed) {
+    return { allowed: false, status: 429, message: "Rate limit exceeded for this API key", retryAfterSec: rl.retryAfterSec };
+  }
+
+  const quota = await checkQuota(record);
+  if (!quota.allowed) {
+    return { allowed: false, status: 429, message: quota.reason };
+  }
+
+  return { allowed: true };
 }

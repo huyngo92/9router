@@ -6,6 +6,7 @@ import {
   clearAccountError,
   extractApiKey,
   isValidApiKey,
+  checkApiKeyLimits,
 } from "../services/auth.js";
 import { cacheClaudeHeaders } from "open-sse/utils/claudeHeaderCache.js";
 import { getSettings } from "@/lib/localDb";
@@ -184,6 +185,15 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
 
   const { provider, model } = modelInfo;
+
+  // Enforce per-API-key rate limit / quota / provider allowlist (blocks immediately, no fallback retry)
+  const limitCheck = await checkApiKeyLimits(apiKey, provider);
+  if (!limitCheck.allowed) {
+    log.warn("AUTH", `[${provider}/${model}] key limit: ${limitCheck.message}`);
+    const headers = { "Content-Type": "application/json" };
+    if (limitCheck.retryAfterSec) headers["Retry-After"] = String(limitCheck.retryAfterSec);
+    return new Response(JSON.stringify({ error: { message: limitCheck.message } }), { status: limitCheck.status, headers });
+  }
 
   // Routing shown in the unified "▶" line (client model → provider/model)
 

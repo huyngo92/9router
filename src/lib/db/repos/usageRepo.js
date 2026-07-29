@@ -313,6 +313,59 @@ export async function saveRequestUsage(entry) {
   }
 }
 
+// Total cost accrued by a specific API key value since a given ISO timestamp.
+// Used for daily/monthly quota enforcement (src/lib/db/repos/apiKeysRepo.js).
+export async function getApiKeyCostSince(apiKeyValue, sinceIso) {
+  if (!apiKeyValue) return 0;
+  const db = await getAdapter();
+  const row = db.get(
+    `SELECT COALESCE(SUM(cost), 0) as total FROM usageHistory WHERE apiKey = ? AND timestamp >= ?`,
+    [apiKeyValue, sinceIso]
+  );
+  return row?.total || 0;
+}
+
+// Self-service summary for one API key value: usage totals + recent history + quota remaining.
+// Used by the public "check my key" page (src/app/my-key) — no dashboard auth, the key itself is the credential.
+export async function getApiKeySelfServiceSummary(apiKeyValue) {
+  const db = await getAdapter();
+
+  const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
+  const startOfMonth = new Date(); startOfMonth.setDate(1); startOfMonth.setHours(0, 0, 0, 0);
+
+  const [todayCost, monthCost] = await Promise.all([
+    getApiKeyCostSince(apiKeyValue, startOfDay.toISOString()),
+    getApiKeyCostSince(apiKeyValue, startOfMonth.toISOString()),
+  ]);
+
+  const totals = db.get(
+    `SELECT COUNT(*) as requests, COALESCE(SUM(promptTokens),0) as promptTokens, COALESCE(SUM(completionTokens),0) as completionTokens, COALESCE(SUM(cost),0) as cost
+     FROM usageHistory WHERE apiKey = ?`,
+    [apiKeyValue]
+  );
+
+  const recentRows = db.all(
+    `SELECT timestamp, provider, model, promptTokens, completionTokens, cost, status FROM usageHistory WHERE apiKey = ? ORDER BY id DESC LIMIT 50`,
+    [apiKeyValue]
+  );
+
+  return {
+    todaySpentUsd: todayCost,
+    monthSpentUsd: monthCost,
+    lifetime: {
+      requests: totals?.requests || 0,
+      promptTokens: totals?.promptTokens || 0,
+      completionTokens: totals?.completionTokens || 0,
+      cost: totals?.cost || 0,
+    },
+    recent: recentRows.map((r) => ({
+      timestamp: r.timestamp, provider: r.provider, model: r.model,
+      promptTokens: r.promptTokens, completionTokens: r.completionTokens,
+      cost: r.cost, status: r.status,
+    })),
+  };
+}
+
 export async function getUsageHistory(filter = {}) {
   const db = await getAdapter();
   const conds = [];

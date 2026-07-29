@@ -29,6 +29,7 @@ const PUBLIC_API_PATHS = [
   "/api/auth/oidc",
   "/api/version",
   "/api/settings/require-login",
+  "/api/my-key/usage", // self-service lookup — authenticates via the API key value itself, not dashboard JWT
 ];
 
 // Public top-level prefixes (LLM API endpoints with their own API key auth).

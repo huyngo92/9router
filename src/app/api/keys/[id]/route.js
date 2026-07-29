@@ -21,7 +21,7 @@ export async function PUT(request, { params }) {
   try {
     const { id } = await params;
     const body = await request.json();
-    const { isActive } = body;
+    const { isActive, name, rateLimitPerMinute, dailyQuotaUsd, monthlyQuotaUsd, allowedProviders, groupName } = body;
 
     const existing = await getApiKeyById(id);
     if (!existing) {
@@ -30,6 +30,12 @@ export async function PUT(request, { params }) {
 
     const updateData = {};
     if (isActive !== undefined) updateData.isActive = isActive;
+    if (name !== undefined) updateData.name = name;
+    if (rateLimitPerMinute !== undefined) updateData.rateLimitPerMinute = rateLimitPerMinute || null;
+    if (dailyQuotaUsd !== undefined) updateData.dailyQuotaUsd = dailyQuotaUsd || null;
+    if (monthlyQuotaUsd !== undefined) updateData.monthlyQuotaUsd = monthlyQuotaUsd || null;
+    if (allowedProviders !== undefined) updateData.allowedProviders = Array.isArray(allowedProviders) && allowedProviders.length ? allowedProviders : null;
+    if (groupName !== undefined) updateData.groupName = groupName || null;
 
     const updated = await updateApiKey(id, updateData);
 

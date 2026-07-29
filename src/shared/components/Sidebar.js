@@ -19,10 +19,12 @@ const COMBINED_WEB_ITEM = { id: "web", label: "Web Fetch & Search", icon: "trave
 
 const navItems = [
   { href: "/dashboard/endpoint", label: "Endpoint & Key", icon: "api" },
+  { href: "/dashboard/keys", label: "API Keys", icon: "vpn_key" },
+  { href: "/dashboard/keys/usage", label: "Key Usage", icon: "bar_chart" },
   { href: "/dashboard/providers", label: "Providers", icon: "dns" },
   // { href: "/dashboard/basic-chat", label: "Basic Chat", icon: "chat" }, // Hidden
   { href: "/dashboard/combos", label: "Combos", icon: "layers" },
-  { href: "/dashboard/usage", label: "Usage", icon: "bar_chart" },
+  { href: "/dashboard/usage", label: "Usage", icon: "monitoring" },
   { href: "/dashboard/quota", label: "Quota Tracker", icon: "data_usage" },
   { href: "/dashboard/token-saver", label: "Token Saver", icon: "savings" },
   // { href: "/dashboard/pxpipe", label: "PXPIPE", icon: "image" },
@@ -71,6 +73,10 @@ export default function Sidebar({ onClose }) {
   const isActive = (href) => {
     if (href === "/dashboard/endpoint") {
       return pathname === "/dashboard" || pathname.startsWith("/dashboard/endpoint");
+    }
+    // Exact match for leaf routes to avoid parent highlighting child's active state
+    if (href === "/dashboard/keys") {
+      return pathname === "/dashboard/keys";
     }
     return pathname.startsWith(href);
   };
