@@ -102,7 +102,14 @@ export default function KeysPageClient() {
   const [filterGroup, setFilterGroup] = useState("");
   const { copied, copy } = useCopyToClipboard();
 
-  useEffect(() => { fetchAll(); }, []);
+  useEffect(() => {
+    fetchAll();
+    // Re-fetch when the tab regains focus — covers "left open overnight" so
+    // daily quota % doesn't look stuck at yesterday's value until a manual reload.
+    const onVisible = () => { if (document.visibilityState === "visible") fetchAll(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
 
   async function fetchAll() {
     setLoading(true);

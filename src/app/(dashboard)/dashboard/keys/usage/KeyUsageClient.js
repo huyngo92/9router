@@ -175,6 +175,13 @@ export default function KeyUsageClient() {
     fetchStats();
   }, [days]);
 
+  useEffect(() => {
+    // Re-fetch when the tab regains focus — same staleness fix as the keys table page.
+    const onVisible = () => { if (document.visibilityState === "visible") fetchStats(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [days]);
+
   async function fetchStats() {
     setLoading(true);
     try {

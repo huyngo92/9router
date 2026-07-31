@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Card, Button, Input, Badge } from "@/shared/components";
 
 function fmtCost(n) {
@@ -12,31 +12,48 @@ export default function MyKeyPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [data, setData] = useState(null);
+  const lastCheckedKey = useRef("");
 
-  async function handleCheck(e) {
-    e.preventDefault();
-    if (!key.trim()) return;
-    setLoading(true);
-    setError("");
-    setData(null);
+  const fetchUsage = useCallback(async (keyValue, { silent = false } = {}) => {
+    if (!keyValue) return;
+    if (!silent) { setLoading(true); setError(""); setData(null); }
     try {
       const res = await fetch("/api/my-key/usage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: key.trim() }),
+        body: JSON.stringify({ key: keyValue }),
       });
       const json = await res.json();
       if (!res.ok) {
-        setError(json.error || "Failed to look up key");
+        if (!silent) setError(json.error || "Failed to look up key");
         return;
       }
       setData(json);
     } catch {
-      setError("Network error");
+      if (!silent) setError("Network error");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
+  }, []);
+
+  async function handleCheck(e) {
+    e.preventDefault();
+    if (!key.trim()) return;
+    lastCheckedKey.current = key.trim();
+    await fetchUsage(lastCheckedKey.current);
   }
+
+  // Re-fetch on tab focus so "today spent" doesn't look stuck at yesterday's
+  // value if the page was left open across a day rollover — silent (no spinner/flicker).
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && lastCheckedKey.current) {
+        fetchUsage(lastCheckedKey.current, { silent: true });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [fetchUsage]);
 
   return (
     <div className="min-h-screen bg-background flex flex-col items-center py-16 px-4">
