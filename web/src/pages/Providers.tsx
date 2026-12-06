@@ -733,9 +733,44 @@ function GroupEditor({
             onChange={(e) => setModels(e.target.value)}
             placeholder={'deepseek/deepseek-chat = deepseek\nmoonshotai/kimi-k2'}
           />
+          {baseUrl.includes('openrouter.ai') &&
+            name.toLowerCase().includes('free') &&
+            models
+              .split('\n')
+              .map((l) => l.split('=')[0].trim())
+              .some((id) => id && id !== 'openrouter/free' && !id.endsWith(':free')) && (
+              <div className="alert warn small" style={{ justifyContent: 'space-between', marginBottom: 0, flexWrap: 'wrap' }}>
+                <span>
+                  Nhóm <b>{name}</b> đang chứa các model trả phí (không có hậu tố <code>:free</code>), dễ bị lỗi{' '}
+                  <code>402 Insufficient Credits</code> khi gọi từ Claude Code.
+                </span>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => {
+                    const kept = models
+                      .split('\n')
+                      .map((l) => l.trim())
+                      .filter((l) => {
+                        const id = l.split('=')[0].trim()
+                        return id === 'openrouter/free' || id.endsWith(':free')
+                      })
+                    setModels(
+                      kept.length > 0
+                        ? kept.join('\n')
+                        : 'openrouter/free = or-free\ndeepseek/deepseek-chat-v3-0324:free = or-deepseek-free\nqwen/qwen3-coder:free = or-qwen-coder',
+                    )
+                  }}
+                >
+                  Chỉ giữ model :free
+                </button>
+              </div>
+            )}
           {upstream && (
             <ModelPicker
               ids={upstream}
+              groupName={name}
+              baseUrl={baseUrl}
               existing={models
                 .split('\n')
                 .map((l) => l.split('=')[0].trim())
@@ -799,17 +834,25 @@ export function RawEditor<T>({ title, value, onClose, onSave }: { title: string;
 
 function ModelPicker({
   ids,
+  groupName,
+  baseUrl,
   existing,
   onAdd,
   onClose,
 }: {
   ids: string[]
+  groupName?: string
+  baseUrl?: string
   existing: string[]
   onAdd: (ids: string[]) => void
   onClose: () => void
 }) {
+  const isOpenRouter = Boolean(baseUrl?.includes('openrouter.ai'))
+  const defaultFreeOnly = Boolean(isOpenRouter && groupName?.toLowerCase().includes('free'))
+  const [freeOnly, setFreeOnly] = useState(defaultFreeOnly)
   const skip = new Set(existing)
-  const ranked = rankIds(ids)
+  const poolIds = freeOnly ? ids.filter((id) => id === 'openrouter/free' || id.endsWith(':free')) : ids
+  const ranked = rankIds(poolIds)
   const suggested = suggestIds(ranked, skip)
   const [q, setQ] = useState('')
   const [chatOnly, setChatOnly] = useState(true)
@@ -829,8 +872,23 @@ function ModelPicker({
   return (
     <div className="picker">
       <div className="row between wrap gap">
-        <b className="small">{ids.length} model từ nhà cung cấp</b>
-        <div className="row gap">
+        <b className="small">{poolIds.length} model từ nhà cung cấp</b>
+        <div className="row gap wrap">
+          {isOpenRouter && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={freeOnly}
+                onChange={(e) => {
+                  const next = e.target.checked
+                  setFreeOnly(next)
+                  const nextPool = next ? ids.filter((id) => id === 'openrouter/free' || id.endsWith(':free')) : ids
+                  setPicked(new Set(suggestIds(rankIds(nextPool), skip).slice(0, 3)))
+                }}
+              />
+              <span>Chỉ model miễn phí (:free)</span>
+            </label>
+          )}
           <label className="check">
             <input type="checkbox" checked={chatOnly} onChange={(e) => setChatOnly(e.target.checked)} />
             <span>Chỉ model chat</span>

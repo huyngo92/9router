@@ -231,6 +231,23 @@ func (e *OpenAICompatExecutor) executeWithCredentials(ctx context.Context, auth 
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		b, errRead := io.ReadAll(httpResp.Body)
+		if httpResp.StatusCode == http.StatusPaymentRequired {
+			if clampedBody, clampedMax, okClamp := clampPayloadMaxTokensFrom402(translated, b); okClamp {
+				_ = httpResp.Body.Close()
+				log.Infof("openai compat executor: 402 credit cap on %s; auto-clamped max_tokens to %d and retrying", baseModel, clampedMax)
+				if retryReq, errRetryReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(clampedBody)); errRetryReq == nil {
+					retryReq.Header = httpReq.Header.Clone()
+					if retryResp, errRetry := httpClient.Do(retryReq); errRetry == nil {
+						httpResp = retryResp
+						translated = clampedBody
+						if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
+							goto nonStreamSuccess
+						}
+						b, errRead = io.ReadAll(httpResp.Body)
+					}
+				}
+			}
+		}
 		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
 		if errRead != nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
@@ -239,6 +256,7 @@ func (e *OpenAICompatExecutor) executeWithCredentials(ctx context.Context, auth 
 		err = newOpenAICompatStatusError(httpResp.StatusCode, httpResp.Header, b)
 		return resp, err
 	}
+nonStreamSuccess:
 	body, err := io.ReadAll(httpResp.Body)
 	helps.AppendAPIResponseChunk(ctx, e.cfg, body)
 	if err != nil {
@@ -474,6 +492,23 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		b, errRead := io.ReadAll(httpResp.Body)
+		if httpResp.StatusCode == http.StatusPaymentRequired {
+			if clampedBody, clampedMax, okClamp := clampPayloadMaxTokensFrom402(translated, b); okClamp {
+				_ = httpResp.Body.Close()
+				log.Infof("openai compat executor: 402 credit cap on stream %s; auto-clamped max_tokens to %d and retrying", baseModel, clampedMax)
+				if retryReq, errRetryReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(clampedBody)); errRetryReq == nil {
+					retryReq.Header = httpReq.Header.Clone()
+					if retryResp, errRetry := httpClient.Do(retryReq); errRetry == nil {
+						httpResp = retryResp
+						translated = clampedBody
+						if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
+							goto streamSuccess
+						}
+						b, errRead = io.ReadAll(httpResp.Body)
+					}
+				}
+			}
+		}
 		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
 		if errRead != nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
@@ -485,6 +520,7 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 		err = newOpenAICompatStatusError(httpResp.StatusCode, httpResp.Header, b)
 		return nil, err
 	}
+streamSuccess:
 	out := make(chan cliproxyexecutor.StreamChunk)
 	go func() {
 		defer close(out)

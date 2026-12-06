@@ -778,7 +778,7 @@ func (s *Server) withOneHubMultiProviderFailover(handler gin.HandlerFunc) gin.Ha
 			return
 		}
 		plan, ok := rawPlan.(*onehubopt.ComboAttemptPlan)
-		if !ok || plan == nil || len(plan.Candidates) <= 1 {
+		if !ok || plan == nil || len(plan.Candidates) == 0 {
 			handler(c)
 			return
 		}
@@ -804,15 +804,37 @@ func (s *Server) withOneHubMultiProviderFailover(handler gin.HandlerFunc) gin.Ha
 			if cand.Provider != "" {
 				c.Header("X-ONEhub-Resolved-Provider", cand.Provider)
 			}
-			c.Header("X-ONEhub-Combo-Attempts", strconv.Itoa(idx+1))
+			if len(plan.Candidates) > 1 {
+				c.Header("X-ONEhub-Combo-Attempts", strconv.Itoa(idx+1))
+			}
 
 			fw := newPreCommitFailoverWriter(origWriter)
 			c.Writer = fw
 			handler(c)
 
+			errBytes := fw.errBuf.Bytes()
+			if !fw.committed && isModelSpecificError(fw.status, errBytes) {
+				prov := cand.Provider
+				if prov == "" {
+					prov = extractFailedProviderFromError(errBytes)
+				}
+				if prov != "" {
+					threshold := optCfg.HealthCheck.FailureThreshold
+					if isImmediateQuarantineError(fw.status, errBytes) {
+						threshold = 1
+					}
+					store.RecordModelProbe(
+						prov, cand.Model, cand.AuthIndex,
+						false, fw.status, 0, extractShortErr(errBytes), "",
+						true,
+						threshold,
+					)
+				}
+			}
+
 			isLast := idx == len(plan.Candidates)-1
 			clientCanceled := c.Request.Context().Err() != nil
-			if fw.committed || isLast || clientCanceled || !shouldRetryComboAttempt(fw.status, fw.errBuf.Bytes()) {
+			if fw.committed || isLast || clientCanceled || !shouldRetryComboAttempt(fw.status, errBytes) {
 				c.Writer = origWriter
 				if !fw.committed {
 					fw.flushBufferedToOrigin()
@@ -822,14 +844,6 @@ func (s *Server) withOneHubMultiProviderFailover(handler gin.HandlerFunc) gin.Ha
 
 			// Candidate failed before committing 200 OK bytes: record fallback and roll to next provider/model.
 			store.RecordOptimizerEvent(false, 0, false, 0, true, false)
-			if cand.Provider != "" && isModelSpecificError(fw.status, fw.errBuf.Bytes()) {
-				store.RecordModelProbe(
-					cand.Provider, cand.Model, cand.AuthIndex,
-					false, fw.status, 0, extractShortErr(fw.errBuf.Bytes()), "",
-					optCfg.HealthCheck.AutoRemoveUnhealthy,
-					optCfg.HealthCheck.FailureThreshold,
-				)
-			}
 			c.Writer = origWriter
 			delete(c.Keys, "API_RESPONSE")
 			delete(c.Keys, "API_RESPONSE_TIMESTAMP")
@@ -867,11 +881,57 @@ func shouldRetryComboAttempt(status int, body []byte) bool {
 }
 
 func isModelSpecificError(status int, body []byte) bool {
-	if status == http.StatusNotFound {
+	if status == http.StatusNotFound || status == http.StatusPaymentRequired {
 		return true
 	}
 	lower := strings.ToLower(string(body))
-	return strings.Contains(lower, "model_not_found") || strings.Contains(lower, "does not exist") || strings.Contains(lower, "unknown provider")
+	for _, needle := range []string{
+		"model_not_found",
+		"does not exist",
+		"unknown provider",
+		"decommissioned",
+		"last upstream error: 402",
+		"requires more credits",
+		"insufficient_quota",
+		"credit balance is too low",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isImmediateQuarantineError(status int, body []byte) bool {
+	if status == http.StatusNotFound || status == http.StatusPaymentRequired {
+		return true
+	}
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "last upstream error: 402") ||
+		strings.Contains(lower, "requires more credits") ||
+		strings.Contains(lower, "model_not_found") ||
+		strings.Contains(lower, "decommissioned")
+}
+
+// extractFailedProviderFromError parses "providers=openai-compatible-openrouter-free" from 503 auth_unavailable bodies.
+func extractFailedProviderFromError(body []byte) string {
+	s := string(body)
+	const key = "providers="
+	idx := strings.Index(s, key)
+	if idx < 0 {
+		return ""
+	}
+	rest := s[idx+len(key):]
+	end := strings.IndexAny(rest, ",;)\" \n\r")
+	if end > 0 {
+		rest = rest[:end]
+	}
+	prov := strings.ToLower(strings.TrimSpace(rest))
+	prov = strings.TrimPrefix(prov, "openai-compatible-")
+	if strings.Contains(prov, "+") || prov == "none" {
+		return ""
+	}
+	return prov
 }
 
 func extractShortErr(body []byte) string {

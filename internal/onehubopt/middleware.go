@@ -21,7 +21,7 @@ const (
 	GinPinnedAuthIDKey        = "onehub.pinned_auth_id"
 	GinExcludedAuthIDsKey     = "onehub.excluded_auth_ids"
 	MaxInlineComboCandidates  = 12
-	MaxMultiProviderFailovers = 6
+	MaxMultiProviderFailovers = 10
 )
 
 // ComboAttemptPlan holds the ordered multi-provider candidate list and prepared request body
@@ -363,7 +363,8 @@ func Middleware(authManager *coreauth.Manager) gin.HandlerFunc {
 
 		mutated := false
 		store := onehubkeys.Default()
-		model := strings.TrimSpace(doc.Get("model").String())
+		rawModel := strings.TrimSpace(doc.Get("model").String())
+		model := rawModel
 
 		var avail ModelAvailability
 		var targetAvail TargetAvailability
@@ -390,7 +391,7 @@ func Middleware(authManager *coreauth.Manager) gin.HandlerFunc {
 			}
 		}
 
-		// 2. Multi-Provider Combo / Inline Multi-Provider Plan
+		// 2. Multi-Provider Combo / Inline Multi-Provider Plan / Automatic Emergency Rescue Tail
 		var comboCandidates []ComboTarget
 		var comboName, comboStrat string
 		if model != "" && (len(cfg.Combos) > 0 || strings.ContainsAny(model, "|,")) {
@@ -418,6 +419,13 @@ func Middleware(authManager *coreauth.Manager) gin.HandlerFunc {
 				}
 			}
 		}
+		if len(comboCandidates) == 0 && model != "" && !isCountTokens && !strings.Contains(rawModel, "@") {
+			comboCandidates = BuildSingleModelRescuePlan(model, cfg.AutoCombo.Enabled, authManager, store)
+			if len(comboCandidates) > 1 {
+				comboName = "auto-rescue"
+				comboStrat = "rescue-failover"
+			}
+		}
 
 		// Apply credential pinning / unhealthy-provider exclusion for the selected model.
 		if authManager != nil && model != "" {
@@ -439,13 +447,20 @@ func Middleware(authManager *coreauth.Manager) gin.HandlerFunc {
 			return
 		}
 
-		// 3. RTK + Headroom Tool-Output Token Compressor
+		// 3. RTK + Headroom Tool-Output Token Compressor + Oversized History Media Diet
+		mediaTargetBytes := 4 * 1024 * 1024
 		if cfg.RTK.Enabled {
+			mediaTargetBytes = 1536 * 1024
 			if compressed, savedTok := ApplyRTKToPayload(doc, cfg.RTK); compressed {
 				mutated = true
 				store.RecordOptimizerEvent(true, savedTok, false, 0, false, false)
 				c.Header("X-ONEhub-RTK-Saved-Tokens", strconv.FormatInt(savedTok, 10))
 			}
+		}
+		if mediaCompacted, mediaSavedTok := CompactOversizedHistoryMedia(doc, len(rawBody), mediaTargetBytes); mediaCompacted {
+			mutated = true
+			store.RecordOptimizerEvent(true, mediaSavedTok, false, 0, false, false)
+			c.Header("X-ONEhub-Media-Compacted", "true")
 		}
 
 		// 4. Anthropic Prompt Cache auto-breakpoint
@@ -460,9 +475,8 @@ func Middleware(authManager *coreauth.Manager) gin.HandlerFunc {
 			finalBody = doc.Bytes()
 		}
 
-		// Attach full multi-provider candidate plan so the Server handler wrapper can fail over
-		// across Candidate[1..N] if Candidate[0] returns an upstream error before streaming commits.
-		if len(comboCandidates) > 1 {
+		// Attach candidate plan (multi-provider failover + 402/404 quarantine tracking).
+		if len(comboCandidates) >= 1 {
 			limit := len(comboCandidates)
 			if limit > MaxMultiProviderFailovers {
 				limit = MaxMultiProviderFailovers

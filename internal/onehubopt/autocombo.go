@@ -496,3 +496,54 @@ func (e *Engine) SyncAutoCombos(manager *coreauth.Manager, override *AutoComboCo
 	summary.Combos = saved.Combos
 	return saved, summary, errSave
 }
+
+// BuildSingleModelRescuePlan returns a candidate list starting with requestedModel followed by
+// interleaved healthy fallback models from other providers when rescueEnabled is true.
+func BuildSingleModelRescuePlan(requestedModel string, rescueEnabled bool, manager *coreauth.Manager, store *onehubkeys.Store) []ComboTarget {
+	base, suffix := splitModelSuffix(strings.TrimSpace(requestedModel))
+	if base == "" {
+		return nil
+	}
+	primary := ComboTarget{Model: requestedModel}
+	if !rescueEnabled || manager == nil {
+		return []ComboTarget{primary}
+	}
+
+	working := CollectWorkingCandidates(manager, store, false)
+	if len(working) == 0 {
+		return []ComboTarget{primary}
+	}
+
+	wantTier := ClassifyCapabilityTier(base)
+	var sameTier, otherTier []WorkingCandidate
+	for _, c := range working {
+		if strings.EqualFold(c.Model, base) {
+			continue
+		}
+		// Skip OpenRouter non-:free models inside openrouter-free group during emergency rescue.
+		if strings.Contains(c.Provider, "openrouter") && strings.Contains(c.Provider, "free") &&
+			!strings.EqualFold(c.Model, "openrouter/free") && !strings.HasSuffix(strings.ToLower(c.Model), ":free") {
+			continue
+		}
+		if c.CapabilityTier == wantTier {
+			sameTier = append(sameTier, c)
+		} else {
+			otherTier = append(otherTier, c)
+		}
+	}
+
+	ordered := append(InterleaveCandidatesByProvider(sameTier), InterleaveCandidatesByProvider(otherTier)...)
+	if len(ordered) == 0 {
+		return []ComboTarget{primary}
+	}
+
+	out := make([]ComboTarget, 0, 1+len(ordered))
+	out = append(out, primary)
+	for _, t := range candidatesToComboTargets(ordered, MaxMultiProviderFailovers-1) {
+		if suffix != "" && !strings.Contains(t.Model, "(") {
+			t.Model += suffix
+		}
+		out = append(out, t)
+	}
+	return out
+}

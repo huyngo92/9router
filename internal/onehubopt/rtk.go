@@ -235,3 +235,90 @@ func ApplyAnthropicPromptCache(doc *ojson.Doc, cfg PromptCacheConfig) bool {
 	}
 	return false
 }
+
+// CompactOversizedHistoryMedia strips bulky base64 images/documents from older conversation turns
+// when the serialized request payload exceeds targetBytes, while preserving the most recent 2 turns
+// intact so active screenshot/vision prompts continue working normally.
+func CompactOversizedHistoryMedia(doc *ojson.Doc, rawLen int, targetBytes int) (bool, int64) {
+	if doc == nil || targetBytes <= 0 || rawLen <= targetBytes {
+		return false, 0
+	}
+	msgs := doc.Get("messages")
+	if !msgs.IsArray() {
+		return false, 0
+	}
+	arr := msgs.Array()
+	if len(arr) <= 2 {
+		return false, 0
+	}
+
+	const minBase64BlockChars = 8192
+	const omittedPlaceholder = "[ONEhub: older image/attachment omitted to prevent payload overflow]"
+
+	savedBytes := 0
+	changed := false
+	cutoff := len(arr) - 2
+
+	replaceIfBulkyMedia := func(block ojson.Result, path string) bool {
+		bType := strings.ToLower(strings.TrimSpace(block.Get("type").String()))
+		switch bType {
+		case "image", "document":
+			dataStr := block.Get("source.data").String()
+			if len(dataStr) >= minBase64BlockChars {
+				if doc.Set(path, map[string]string{"type": "text", "text": omittedPlaceholder}) == nil {
+					savedBytes += len(dataStr)
+					return true
+				}
+			}
+		case "image_url", "input_image":
+			urlStr := block.Get("image_url.url").String()
+			if urlStr == "" {
+				urlStr = block.Get("image_url").String()
+			}
+			if strings.HasPrefix(urlStr, "data:") && len(urlStr) >= minBase64BlockChars {
+				if doc.Set(path, map[string]string{"type": "text", "text": omittedPlaceholder}) == nil {
+					savedBytes += len(urlStr)
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	for i := 0; i < cutoff && (rawLen-savedBytes) > targetBytes; i++ {
+		content := arr[i].Get("content")
+		if !content.IsArray() {
+			continue
+		}
+		for j, block := range content.Array() {
+			if (rawLen - savedBytes) <= targetBytes {
+				break
+			}
+			blockPath := fmt.Sprintf("messages.%d.content.%d", i, j)
+			if replaceIfBulkyMedia(block, blockPath) {
+				changed = true
+				continue
+			}
+			// Also inspect nested tool_result content arrays in Anthropic /v1/messages
+			if strings.ToLower(strings.TrimSpace(block.Get("type").String())) == "tool_result" {
+				nested := block.Get("content")
+				if nested.IsArray() {
+					for k, sub := range nested.Array() {
+						if (rawLen - savedBytes) <= targetBytes {
+							break
+						}
+						subPath := fmt.Sprintf("messages.%d.content.%d.content.%d", i, j, k)
+						if replaceIfBulkyMedia(sub, subPath) {
+							changed = true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if !changed || savedBytes <= 0 {
+		return false, 0
+	}
+	return true, int64(savedBytes / 4)
+}
