@@ -1,26 +1,32 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { ChangeEvent, DragEvent, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiError,
+  BackupExportOptions,
+  BackupImportOptions,
+  ImportPreview,
   ImportSummary,
   deletePlugin,
   errorText,
   exportBackupJSON,
   exportBackupSQLite,
+  exportBackupYAML,
+  exportBackupZip,
   fmtBytes,
+  getBackupStatus,
   getConfigPath,
   getKey,
-  getTelemetryFlow,
-  importBackupJSON,
+  importBackupFiles,
   installStorePlugin,
   listPluginStore,
   listPlugins,
   mgmt,
+  previewBackupFiles,
   putConfigPath,
   resolveOAuthUrl,
   setPluginItemEnabled,
   setPluginsGlobalEnabled,
 } from '../api'
-import { IconAlert, IconArrowUpRight, IconDatabase, IconDownload, IconRefresh, IconSliders, IconTrash, IconUpload } from '../icons'
+import { IconAlert, IconArrowUpRight, IconCheck, IconDatabase, IconDownload, IconRefresh, IconSliders, IconTrash, IconUpload } from '../icons'
 import { Badge, Card, Empty, Modal, PageHeader, SearchField, SectionTitle, Segmented, Spinner, useLoad, useToast } from '../ui'
 
 type Cfg = Record<string, any>
@@ -887,6 +893,18 @@ export default function Settings() {
   const [search, setSearch] = useState('')
   const [editingRule, setEditingRule] = useState<JsonRuleTarget | null>(null)
 
+  useEffect(() => {
+    const syncTabFromHash = () => {
+      const qs = window.location.hash.split('?')[1] ?? ''
+      const next = new URLSearchParams(qs).get('tab')
+      if (next === 'basic' || next === 'plugins' || next === 'rules' || next === 'yaml' || next === 'backup') {
+        setTab(next)
+      }
+    }
+    window.addEventListener('hashchange', syncTabFromHash)
+    return () => window.removeEventListener('hashchange', syncTabFromHash)
+  }, [])
+
   const patch = async (path: string, value: unknown) => {
     try {
       await mgmt('/config', { method: 'PATCH', body: nest(path, value) })
@@ -937,7 +955,7 @@ export default function Settings() {
       {tab === 'yaml' ? (
         <YamlEditor onSaved={reload} />
       ) : tab === 'backup' ? (
-        <BackupPanel />
+        <BackupPanel onSystemRestored={reload} />
       ) : tab === 'plugins' ? (
         <PluginStorePanel onConfigChanged={reload} />
       ) : loading && !data ? (
@@ -1184,23 +1202,85 @@ function JsonPathModal({
   )
 }
 
-function BackupPanel() {
+function formatLabel(format: string): string {
+  switch (format) {
+    case 'zip':
+      return 'Gói lưu trữ hệ thống (.ZIP)'
+    case 'bundle_json':
+      return 'Gói sao lưu hợp nhất (.JSON)'
+    case 'config_yaml':
+      return 'File cấu hình (config.yaml)'
+    case 'oauth_json':
+      return 'File tài khoản OAuth (.json)'
+    case 'oauth_multi_json':
+      return 'Nhiều file tài khoản OAuth (.json)'
+    default:
+      return format || 'Gói sao lưu'
+  }
+}
+
+function BackupPanel({ onSystemRestored }: { onSystemRestored?: () => void }) {
   const toast = useToast()
-  const { data, loading, reload } = useLoad(() => getTelemetryFlow(30))
-  const [includeConfig, setIncludeConfig] = useState(true)
-  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge')
-  const [importKeys, setImportKeys] = useState(true)
+  const { data: status, loading, reload } = useLoad(getBackupStatus)
+
+  const [exportOpts, setExportOpts] = useState<Required<BackupExportOptions>>({
+    include_oauth: true,
+    include_config: true,
+    include_keys: true,
+    include_optimizer: true,
+    include_telemetry: true,
+  })
+  const [showOAuthList, setShowOAuthList] = useState(false)
+
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([])
+  const [preview, setPreview] = useState<ImportPreview | null>(null)
+  const [previewBusy, setPreviewBusy] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
+
+  const [importOpts, setImportOpts] = useState<BackupImportOptions>({
+    mode: 'merge',
+    import_oauth: true,
+    replace_oauth: false,
+    import_config: true,
+    preserve_server_network: true,
+    import_keys: true,
+    import_optimizer: true,
+    import_telemetry: true,
+  })
+
   const [busy, setBusy] = useState(false)
   const [lastSummary, setLastSummary] = useState<ImportSummary | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
 
-  const db = data?.db_info
+  const onExportZip = async () => {
+    setBusy(true)
+    try {
+      await exportBackupZip(exportOpts)
+      toast('Đã tải xuống gói sao lưu hệ thống (.ZIP) gồm OAuth + config.yaml + SQLite')
+    } catch (e) {
+      toast(errorText(e), 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const onExportJSON = async () => {
     setBusy(true)
     try {
-      await exportBackupJSON(includeConfig)
-      toast('Đã tải xuống bản sao lưu JSON')
+      await exportBackupJSON(exportOpts)
+      toast('Đã tải xuống file sao lưu hợp nhất (.JSON)')
+    } catch (e) {
+      toast(errorText(e), 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onExportYAML = async () => {
+    setBusy(true)
+    try {
+      await exportBackupYAML()
+      toast('Đã tải xuống file config.yaml')
     } catch (e) {
       toast(errorText(e), 'err')
     } finally {
@@ -1220,18 +1300,56 @@ function BackupPanel() {
     }
   }
 
-  const onFilePicked = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
+  const handleFilesSelected = async (files: File[]) => {
+    if (!files.length) return
+    setSelectedFiles(files)
+    setLastSummary(null)
+    setPreviewBusy(true)
+    try {
+      const p = await previewBackupFiles(files)
+      setPreview(p)
+      setImportOpts((prev) => ({
+        ...prev,
+        import_oauth: p.oauth_count > 0,
+        import_config: p.has_config_yaml && p.config_valid,
+        import_keys: p.client_keys_count > 0 || p.meta_count > 0,
+        import_optimizer: p.has_optimizer || p.health_records_count > 0,
+        import_telemetry: p.flows_count > 0 || p.usage_count > 0 || p.alerts_count > 0,
+      }))
+    } catch (err) {
+      setPreview(null)
+      toast(`Không thể đọc file sao lưu: ${errorText(err)}`, 'err')
+    } finally {
+      setPreviewBusy(false)
+    }
+  }
+
+  const onFilePicked = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? [])
     e.target.value = ''
-    if (!file) return
+    void handleFilesSelected(files)
+  }
+
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    setDragOver(false)
+    const files = Array.from(e.dataTransfer.files ?? [])
+    void handleFilesSelected(files)
+  }
+
+  const onRunImport = async () => {
+    if (!selectedFiles.length) return
     setBusy(true)
     try {
-      const text = await file.text()
-      const parsed = JSON.parse(text)
-      const res = await importBackupJSON(parsed, importMode, importKeys)
+      const res = await importBackupFiles(selectedFiles, importOpts)
       setLastSummary(res.summary)
-      toast(`Đã nhập dữ liệu (${res.summary.flows_imported} luồng, ${res.summary.meta_imported} khoá)`)
+      toast(
+        `Khôi phục hoàn tất: ${res.summary.oauth_imported} OAuth · ${res.summary.providers_imported} nguồn API · ${res.summary.api_keys_added} key mới`,
+      )
+      setSelectedFiles([])
+      setPreview(null)
       reload()
+      onSystemRestored?.()
     } catch (err) {
       toast(`Nhập thất bại: ${errorText(err)}`, 'err')
     } finally {
@@ -1239,35 +1357,71 @@ function BackupPanel() {
     }
   }
 
+  const providerEntries = Object.entries(status?.oauth_providers ?? {})
+
   return (
     <>
       <div className="grid stats">
+        <Card className="kpi-card">
+          <div className="kpi-top">
+            <span className="kpi-label">Tài khoản OAuth (auth-dir)</span>
+            <span className={`kpi-pill ${(status?.oauth_count ?? 0) > 0 ? 'green' : ''}`}>
+              {status?.oauth_count ?? 0} file .json
+            </span>
+          </div>
+          <div className="kpi-value" style={{ fontSize: 22 }}>
+            {loading && !status ? '…' : `${status?.oauth_count ?? 0} tài khoản`}
+          </div>
+          {providerEntries.length > 0 && (
+            <div className="chips" style={{ marginTop: 6 }}>
+              {providerEntries.map(([prov, count]) => (
+                <Badge key={prov} tone="gray">
+                  {prov}: {count}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Card className="kpi-card">
+          <div className="kpi-top">
+            <span className="kpi-label">Cấu hình & Nguồn API</span>
+            <span className="kpi-pill accent">{status?.config_path || 'config.yaml'}</span>
+          </div>
+          <div className="kpi-value" style={{ fontSize: 22 }}>
+            {loading && !status ? '…' : `${status?.upstream_providers_count ?? 0} nguồn`}
+          </div>
+          <div className="xs muted" style={{ marginTop: 6 }}>
+            {status?.client_keys_count ?? 0} khoá truy cập client · {fmtBytes(status?.config_size_bytes ?? 0)}
+          </div>
+        </Card>
+
+        <Card className="kpi-card">
+          <div className="kpi-top">
+            <span className="kpi-label">Combo & Health Guard</span>
+            <span className={`kpi-pill ${status?.rtk_enabled ? 'green' : ''}`}>
+              {status?.rtk_enabled ? 'RTK Bật' : 'RTK Tắt'}
+            </span>
+          </div>
+          <div className="kpi-value" style={{ fontSize: 22 }}>
+            {loading && !status ? '…' : `${status?.combos_count ?? 0} combo`}
+          </div>
+          <div className="xs muted" style={{ marginTop: 6 }}>
+            {status?.healthy_models_count ?? 0}/{status?.health_records_count ?? 0} model sống đã lưu
+          </div>
+        </Card>
+
         <Card className="kpi-card">
           <div className="kpi-top">
             <span className="kpi-label">Cơ sở dữ liệu SQLite</span>
             <span className="kpi-pill green">WAL</span>
           </div>
           <div className="kpi-value" style={{ fontSize: 22 }}>
-            {loading && !db ? '…' : fmtBytes(db?.size_bytes ?? 0)}
+            {loading && !status ? '…' : fmtBytes(status?.db_size_bytes ?? 0)}
           </div>
-        </Card>
-        <Card className="kpi-card">
-          <div className="kpi-top">
-            <span className="kpi-label">Bản ghi luồng (Flows)</span>
+          <div className="xs muted" style={{ marginTop: 6 }}>
+            {status?.total_flows ?? 0} tuyến luồng · {status?.cache_entries ?? 0} bản ghi cache
           </div>
-          <div className="kpi-value">{db?.total_flows ?? 0}</div>
-        </Card>
-        <Card className="kpi-card">
-          <div className="kpi-top">
-            <span className="kpi-label">Khoá đã lưu metadata</span>
-          </div>
-          <div className="kpi-value">{db?.total_keys ?? 0}</div>
-        </Card>
-        <Card className="kpi-card">
-          <div className="kpi-top">
-            <span className="kpi-label">Cache entries</span>
-          </div>
-          <div className="kpi-value">{data?.cache_summary?.response_cache_entries ?? 0}</div>
         </Card>
       </div>
 
@@ -1275,62 +1429,384 @@ function BackupPanel() {
         <Card
           title={
             <>
-              <IconDatabase size={15} />
-              <span>Xuất toàn bộ dữ liệu</span>
+              <IconDownload size={15} />
+              <span>Xuất & Sao lưu Toàn bộ Hệ thống</span>
             </>
           }
-          subtitle={db?.path ? db.path.split('/').pop() : 'onehub-data.db'}
+          subtitle="Đóng gói trọn bộ OAuth, config.yaml, Combo & SQLite để chuyển máy hoặc đẩy lên Render / VPS"
+          actions={
+            <button type="button" className="btn sm ghost" onClick={reload} title="Làm mới thống kê">
+              <IconRefresh size={13} />
+            </button>
+          }
         >
           <div className="stack">
-            <p className="muted small">
-              Xuất chung toàn bộ lịch sử biểu đồ, thống kê theo ngày/model/provider, metadata khoá truy cập, cảnh báo và cấu hình tối ưu vào một file duy nhất.
+            <p className="muted small" style={{ margin: 0 }}>
+              Chọn các thành phần muốn đưa vào gói sao lưu. Định dạng <b>.ZIP</b> lưu nguyên bản thư mục{' '}
+              <code>auths/*.json</code>, file <code>config.yaml</code>, <code>onehub-data.db</code> và{' '}
+              <code>bundle.json</code>.
             </p>
-            <label className="check">
-              <input type="checkbox" checked={includeConfig} onChange={(e) => setIncludeConfig(e.target.checked)} />
-              <span>Đính kèm bản sao config.yaml trong file JSON (lưu ý bảo mật khoá API)</span>
-            </label>
+
+            <div className="stack" style={{ gap: 8 }}>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={exportOpts.include_oauth}
+                  onChange={(e) => setExportOpts((s) => ({ ...s, include_oauth: e.target.checked }))}
+                />
+                <span>
+                  <b>Tài khoản OAuth</b> (<code>auths/*.json</code> — Claude, Codex, Antigravity, Kiro AWS…){' '}
+                  <Badge tone="accent">{status?.oauth_count ?? 0} file</Badge>
+                </span>
+              </label>
+
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={exportOpts.include_config}
+                  onChange={(e) => setExportOpts((s) => ({ ...s, include_config: e.target.checked }))}
+                />
+                <span>
+                  <b>Cấu hình <code>config.yaml</code></b> (API key nguồn, NVIDIA NIM, Groq, OpenRouter, Routing, Plugin)
+                </span>
+              </label>
+
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={exportOpts.include_keys}
+                  onChange={(e) => setExportOpts((s) => ({ ...s, include_keys: e.target.checked }))}
+                />
+                <span>
+                  <b>Khoá truy cập Client</b> (<code>sk-onehub-*</code>), ghi chú, nhóm & hạn mức sử dụng
+                </span>
+              </label>
+
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={exportOpts.include_optimizer}
+                  onChange={(e) => setExportOpts((s) => ({ ...s, include_optimizer: e.target.checked }))}
+                />
+                <span>
+                  <b>Tối ưu RTK, Phân tầng Claude, Multi-Provider Combo & Health Guard</b>
+                </span>
+              </label>
+
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={exportOpts.include_telemetry}
+                  onChange={(e) => setExportOpts((s) => ({ ...s, include_telemetry: e.target.checked }))}
+                />
+                <span>
+                  <b>Lịch sử lưu lượng, biểu đồ ngày & tuyến luồng Particle Flow</b>
+                </span>
+              </label>
+            </div>
+
+            {(status?.oauth_files?.length ?? 0) > 0 && (
+              <div>
+                <button
+                  type="button"
+                  className="btn sm ghost"
+                  onClick={() => setShowOAuthList((v) => !v)}
+                  style={{ paddingLeft: 0 }}
+                >
+                  {showOAuthList
+                    ? 'Ẩn danh sách file OAuth'
+                    : `Xem ${status?.oauth_files.length} file OAuth sẽ được sao lưu ▾`}
+                </button>
+                {showOAuthList && (
+                  <div
+                    className="stack"
+                    style={{
+                      marginTop: 6,
+                      padding: 10,
+                      borderRadius: 8,
+                      background: 'var(--panel-2)',
+                      maxHeight: 160,
+                      overflowY: 'auto',
+                      gap: 6,
+                    }}
+                  >
+                    {status?.oauth_files.map((f) => (
+                      <div key={f.name} className="row between wrap gap-sm xs">
+                        <div className="row gap-sm">
+                          <Badge tone={f.disabled ? 'gray' : 'green'}>{f.provider}</Badge>
+                          <span className="mono">{f.label || f.name}</span>
+                        </div>
+                        <span className="muted">{fmtBytes(f.size_bytes)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="row gap wrap">
-              <button type="button" className="btn primary" disabled={busy} onClick={onExportJSON}>
+              <button type="button" className="btn primary" disabled={busy} onClick={onExportZip}>
                 <IconDownload size={14} />
-                <span>Xuất JSON đầy đủ</span>
+                <span>Tải gói .ZIP đầy đủ (Khuyên dùng)</span>
               </button>
-              <button type="button" className="btn" disabled={busy} onClick={onExportDB}>
-                <IconDatabase size={14} />
-                <span>Tải file SQLite (.db)</span>
+              <button type="button" className="btn" disabled={busy} onClick={onExportJSON}>
+                <IconDownload size={14} />
+                <span>Xuất 1 file .JSON hợp nhất</span>
+              </button>
+            </div>
+
+            <div className="row gap wrap">
+              <button type="button" className="btn sm" disabled={busy} onClick={onExportYAML}>
+                <span>Chỉ tải config.yaml</span>
+              </button>
+              <button type="button" className="btn sm" disabled={busy} onClick={onExportDB}>
+                <IconDatabase size={13} />
+                <span>Chỉ tải SQLite (.db)</span>
               </button>
             </div>
           </div>
         </Card>
 
-        <Card title="Nhập & Khôi phục dữ liệu" subtitle="Từ file onehub-backup-*.json">
+        <Card
+          title={
+            <>
+              <IconUpload size={15} />
+              <span>Nhập & Di chuyển Dữ liệu Hệ thống</span>
+            </>
+          }
+          subtitle="Hỗ trợ gói .ZIP, .JSON, file config.yaml hoặc kéo thả nhiều file OAuth .json"
+        >
           <div className="stack">
-            <div className="row between wrap gap">
-              <span className="small strong">Chế độ nhập</span>
-              <Segmented
-                size="sm"
-                value={importMode}
-                onChange={setImportMode}
-                options={[
-                  { value: 'merge', label: 'Gộp thêm (Merge)' },
-                  { value: 'replace', label: 'Thay thế (Replace)' },
-                ]}
+            <div
+              className="backup-drop"
+              onDragOver={(e) => {
+                e.preventDefault()
+                setDragOver(true)
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={onDrop}
+              style={
+                dragOver
+                  ? { borderColor: 'var(--accent)', background: 'var(--panel-2)' }
+                  : undefined
+              }
+            >
+              <span className="muted xs">
+                Kéo thả file <b>.zip</b>, <b>.json</b>, <b>config.yaml</b> (hoặc nhiều file OAuth <b>.json</b>) vào đây
+              </span>
+              <div className="row gap wrap">
+                <button type="button" className="btn" disabled={busy || previewBusy} onClick={() => fileRef.current?.click()}>
+                  <IconUpload size={14} />
+                  <span>{previewBusy ? 'Đang phân tích file…' : 'Chọn file sao lưu để kiểm tra & nhập'}</span>
+                </button>
+                {selectedFiles.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      setSelectedFiles([])
+                      setPreview(null)
+                    }}
+                  >
+                    Huỷ chọn
+                  </button>
+                )}
+              </div>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".zip,.json,.yaml,.yml,application/zip,application/json,text/yaml"
+                multiple
+                hidden
+                onChange={onFilePicked}
               />
             </div>
-            <label className="check">
-              <input type="checkbox" checked={importKeys} onChange={(e) => setImportKeys(e.target.checked)} />
-              <span>Tự động thêm các Client API key còn thiếu vào config.yaml</span>
-            </label>
-            <div className="backup-drop">
-              <span className="muted xs">Chọn file sao lưu JSON đã xuất từ ONEhub Proxy</span>
-              <button type="button" className="btn" disabled={busy} onClick={() => fileRef.current?.click()}>
-                <IconUpload size={14} />
-                <span>{busy ? 'Đang xử lý…' : 'Chọn file .json để nhập'}</span>
-              </button>
-              <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={onFilePicked} />
-            </div>
+
+            {preview && (
+              <div
+                className="stack"
+                style={{
+                  padding: 12,
+                  borderRadius: 10,
+                  border: '1px solid var(--border)',
+                  background: 'var(--panel-2)',
+                  gap: 10,
+                }}
+              >
+                <div className="row between wrap gap-sm">
+                  <div>
+                    <div className="small strong">{formatLabel(preview.format)}</div>
+                    <div className="xs muted">
+                      {selectedFiles.map((f) => f.name).join(', ')}
+                      {preview.exported_at ? ` · Xuất lúc ${new Date(preview.exported_at).toLocaleString()}` : ''}
+                    </div>
+                  </div>
+                  <Badge tone={preview.has_config_yaml && !preview.config_valid ? 'red' : 'green'}>
+                    {preview.has_config_yaml && !preview.config_valid ? 'YAML lỗi cú pháp' : 'Sẵn sàng khôi phục'}
+                  </Badge>
+                </div>
+
+                <div className="chips">
+                  <Badge tone={preview.oauth_count > 0 ? 'accent' : 'gray'}>
+                    {preview.oauth_count} tài khoản OAuth
+                  </Badge>
+                  <Badge tone={preview.has_config_yaml ? 'accent' : 'gray'}>
+                    {preview.has_config_yaml
+                      ? `config.yaml (${preview.upstream_providers_count} nguồn API)`
+                      : 'Không kèm config.yaml'}
+                  </Badge>
+                  <Badge tone={preview.combos_count > 0 ? 'accent' : 'gray'}>
+                    {preview.combos_count} Combo
+                  </Badge>
+                  <Badge tone={preview.client_keys_count > 0 ? 'accent' : 'gray'}>
+                    {preview.client_keys_count} khoá truy cập
+                  </Badge>
+                  <Badge tone="gray">{preview.flows_count} tuyến luồng</Badge>
+                </div>
+
+                {preview.oauth_accounts.length > 0 && (
+                  <div className="xs muted">
+                    <b>Tài khoản OAuth phát hiện:</b>{' '}
+                    {preview.oauth_accounts.map((a) => `${a.provider} (${a.label || a.name})`).join(' · ')}
+                  </div>
+                )}
+
+                {preview.upstream_provider_names.length > 0 && (
+                  <div className="xs muted">
+                    <b>Nguồn API trong config.yaml:</b> {preview.upstream_provider_names.join(' · ')}
+                  </div>
+                )}
+
+                {preview.config_error && (
+                  <div className="alert err small" style={{ marginBottom: 0 }}>
+                    Lỗi đọc config.yaml: {preview.config_error}
+                  </div>
+                )}
+
+                <div className="row between wrap gap-sm" style={{ paddingTop: 4 }}>
+                  <span className="small strong">Chế độ khôi phục</span>
+                  <Segmented
+                    size="sm"
+                    value={importOpts.mode}
+                    onChange={(m) => setImportOpts((s) => ({ ...s, mode: m }))}
+                    options={[
+                      { value: 'merge', label: 'Gộp thông minh (Merge)' },
+                      { value: 'replace', label: 'Thay thế (Replace)' },
+                    ]}
+                  />
+                </div>
+
+                <div className="stack" style={{ gap: 7 }}>
+                  {preview.oauth_count > 0 && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={importOpts.import_oauth}
+                        onChange={(e) => setImportOpts((s) => ({ ...s, import_oauth: e.target.checked }))}
+                      />
+                      <span>
+                        Khôi phục <b>{preview.oauth_count} tài khoản OAuth</b> vào <code>auth-dir</code> và nạp nóng ngay
+                      </span>
+                    </label>
+                  )}
+
+                  {preview.oauth_count > 0 && importOpts.mode === 'replace' && importOpts.import_oauth && (
+                    <label className="check" style={{ paddingLeft: 22 }}>
+                      <input
+                        type="checkbox"
+                        checked={importOpts.replace_oauth}
+                        onChange={(e) => setImportOpts((s) => ({ ...s, replace_oauth: e.target.checked }))}
+                      />
+                      <span className="xs">Xoá các file OAuth cũ trên máy đích không nằm trong gói sao lưu</span>
+                    </label>
+                  )}
+
+                  {preview.has_config_yaml && preview.config_valid && (
+                    <>
+                      <label className="check">
+                        <input
+                          type="checkbox"
+                          checked={importOpts.import_config}
+                          onChange={(e) => setImportOpts((s) => ({ ...s, import_config: e.target.checked }))}
+                        />
+                        <span>
+                          Khôi phục cấu hình <b>config.yaml</b> ({preview.upstream_providers_count} nguồn API, quy tắc định tuyến & plugin)
+                        </span>
+                      </label>
+
+                      {importOpts.import_config && (
+                        <label className="check" style={{ paddingLeft: 22 }}>
+                          <input
+                            type="checkbox"
+                            checked={importOpts.preserve_server_network}
+                            onChange={(e) =>
+                              setImportOpts((s) => ({ ...s, preserve_server_network: e.target.checked }))
+                            }
+                          />
+                          <span className="xs">
+                            <b>An toàn Cloud/Render:</b> Giữ nguyên <code>host</code>, <code>port</code>,{' '}
+                            <code>auth-dir</code> & <code>management.secret-key</code> của máy đích (tránh mất kết nối khi chuyển từ máy cá nhân lên Render/VPS)
+                          </span>
+                        </label>
+                      )}
+                    </>
+                  )}
+
+                  {(preview.client_keys_count > 0 || preview.meta_count > 0) && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={importOpts.import_keys}
+                        onChange={(e) => setImportOpts((s) => ({ ...s, import_keys: e.target.checked }))}
+                      />
+                      <span>Khôi phục Khoá truy cập Client (<code>sk-onehub-*</code>) & phân nhóm</span>
+                    </label>
+                  )}
+
+                  {(preview.has_optimizer || preview.health_records_count > 0) && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={importOpts.import_optimizer}
+                        onChange={(e) => setImportOpts((s) => ({ ...s, import_optimizer: e.target.checked }))}
+                      />
+                      <span>Khôi phục Tối ưu RTK, Phân tầng Claude, Combo đa Provider & Health Guard</span>
+                    </label>
+                  )}
+
+                  {(preview.flows_count > 0 || preview.usage_count > 0) && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={importOpts.import_telemetry}
+                        onChange={(e) => setImportOpts((s) => ({ ...s, import_telemetry: e.target.checked }))}
+                      />
+                      <span>Khôi phục lịch sử lưu lượng & biểu đồ SQLite ({preview.flows_count} luồng)</span>
+                    </label>
+                  )}
+                </div>
+
+                <button type="button" className="btn primary" disabled={busy} onClick={onRunImport}>
+                  <IconCheck size={14} />
+                  <span>{busy ? 'Đang khôi phục & nạp nóng…' : 'Áp dụng Khôi phục ngay'}</span>
+                </button>
+              </div>
+            )}
+
             {lastSummary && (
               <div className="alert ok small" style={{ marginBottom: 0 }}>
-                Đã khôi phục ({lastSummary.mode}): {lastSummary.meta_imported} metadata khoá · {lastSummary.flows_imported} luồng · {lastSummary.api_keys_added} key mới thêm.
+                <div>
+                  <b>Khôi phục thành công ({lastSummary.mode}):</b> {lastSummary.oauth_imported} tài khoản OAuth ·{' '}
+                  {lastSummary.config_restored ? `config.yaml (${lastSummary.providers_imported} nguồn API) · ` : ''}
+                  {lastSummary.api_keys_added} khoá truy cập mới · {lastSummary.health_imported} bản ghi Health ·{' '}
+                  {lastSummary.flows_imported} luồng SQLite.
+                  {lastSummary.oauth_failed && lastSummary.oauth_failed.length > 0 && (
+                    <div className="xs" style={{ marginTop: 4 }}>
+                      Lưu ý OAuth bị bỏ qua: {lastSummary.oauth_failed.join('; ')}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>

@@ -85,8 +85,12 @@ func (s *Server) registerManagementV8Routes() {
 	v8.POST("/onehub/optimizer/auto-combos", s.mgmt.SyncOneHubAutoCombos)
 	v8.POST("/onehub/optimizer/cache/clear", s.mgmt.ClearOneHubOptimizerCache)
 	v8.GET("/onehub/local-runtimes", s.mgmt.ScanOneHubLocalRuntimes)
+	v8.GET("/onehub/data/status", s.mgmt.GetOneHubBackupStatus)
 	v8.GET("/onehub/data/export", s.mgmt.ExportOneHubData)
+	v8.GET("/onehub/data/export.zip", s.mgmt.ExportOneHubZip)
+	v8.GET("/onehub/data/export.yaml", s.mgmt.ExportOneHubYAML)
 	v8.GET("/onehub/data/export.db", s.mgmt.ExportOneHubSQLite)
+	v8.POST("/onehub/data/preview", s.mgmt.PreviewOneHubImport)
 	v8.POST("/onehub/data/import", s.mgmt.ImportOneHubData)
 
 	v8.GET("/plugins", s.mgmt.ListPlugins)

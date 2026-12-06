@@ -206,6 +206,10 @@ export default function Accounts() {
         }
         actions={
           <>
+            <a href="#/settings?tab=backup" className="btn" title="Sao lưu hoặc khôi phục toàn bộ OAuth + config.yaml + SQLite">
+              <IconDownload size={14} />
+              <span>Sao lưu hệ thống</span>
+            </a>
             <button type="button" className="btn" onClick={() => setKiroOpen(true)}>
               <IconPlus size={14} />
               <span>Thêm Kiro</span>

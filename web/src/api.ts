@@ -707,19 +707,164 @@ async function triggerMgmtDownload(path: string, fallbackName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1500)
 }
 
-export const exportBackupJSON = (includeConfig = false) =>
-  triggerMgmtDownload(`/onehub/data/export?include_config=${includeConfig ? 'true' : 'false'}`, 'onehub-backup.json')
+export type OAuthBackupFileInfo = {
+  name: string
+  provider: string
+  label: string
+  disabled: boolean
+  size_bytes: number
+  updated_at?: string
+}
+
+export type BackupStatus = {
+  oauth_count: number
+  oauth_providers: Record<string, number>
+  oauth_files: OAuthBackupFileInfo[]
+  config_exists: boolean
+  config_path?: string
+  config_size_bytes: number
+  upstream_providers_count: number
+  upstream_provider_names: string[]
+  client_keys_count: number
+  plugins_enabled: boolean
+  combos_count: number
+  rtk_enabled: boolean
+  tier_routing_enabled: boolean
+  health_records_count: number
+  healthy_models_count: number
+  db_size_bytes: number
+  total_flows: number
+  total_keys_meta: number
+  cache_entries: number
+  server_id?: string
+}
+
+export type BackupExportOptions = {
+  include_oauth?: boolean
+  include_config?: boolean
+  include_keys?: boolean
+  include_optimizer?: boolean
+  include_telemetry?: boolean
+}
+
+function buildExportQuery(opts: BackupExportOptions = {}): string {
+  const p = new URLSearchParams()
+  p.set('include_oauth', opts.include_oauth !== false ? 'true' : 'false')
+  p.set('include_config', opts.include_config !== false ? 'true' : 'false')
+  p.set('include_keys', opts.include_keys !== false ? 'true' : 'false')
+  p.set('include_optimizer', opts.include_optimizer !== false ? 'true' : 'false')
+  p.set('include_telemetry', opts.include_telemetry !== false ? 'true' : 'false')
+  return p.toString()
+}
+
+export const getBackupStatus = () =>
+  mgmt<BackupStatus>('/onehub/data/status').then((r) => ({
+    ...r,
+    oauth_providers: r?.oauth_providers ?? {},
+    oauth_files: r?.oauth_files ?? [],
+    upstream_provider_names: r?.upstream_provider_names ?? [],
+  }))
+
+export const exportBackupZip = (opts: BackupExportOptions = {}) =>
+  triggerMgmtDownload(`/onehub/data/export.zip?${buildExportQuery(opts)}`, 'onehub-system-backup.zip')
+
+export const exportBackupJSON = (opts: BackupExportOptions | boolean = {}) => {
+  const normalized: BackupExportOptions = typeof opts === 'boolean' ? { include_config: opts } : opts
+  return triggerMgmtDownload(`/onehub/data/export?${buildExportQuery(normalized)}`, 'onehub-system-backup.json')
+}
+
+export const exportBackupYAML = () => triggerMgmtDownload('/onehub/data/export.yaml', 'config.yaml')
 
 export const exportBackupSQLite = () => triggerMgmtDownload('/onehub/data/export.db', 'onehub-data.db')
 
+export type ImportPreview = {
+  format: string
+  version: number
+  exported_at?: string
+  oauth_count: number
+  oauth_accounts: OAuthBackupFileInfo[]
+  has_config_yaml: boolean
+  config_valid: boolean
+  config_error?: string
+  upstream_providers_count: number
+  upstream_provider_names: string[]
+  client_keys_count: number
+  meta_count: number
+  combos_count: number
+  health_records_count: number
+  flows_count: number
+  usage_count: number
+  alerts_count: number
+  has_optimizer: boolean
+}
+
+export type BackupImportOptions = {
+  mode: 'merge' | 'replace'
+  import_oauth: boolean
+  replace_oauth: boolean
+  import_config: boolean
+  preserve_server_network: boolean
+  import_keys: boolean
+  import_optimizer: boolean
+  import_telemetry: boolean
+}
+
 export type ImportSummary = {
   mode: string
+  oauth_imported: number
+  oauth_failed?: string[]
+  config_restored: boolean
+  providers_imported: number
   meta_imported: number
   usage_imported: number
   flows_imported: number
   alerts_imported: number
+  health_imported: number
   api_keys_added: number
   optimizer_restored: boolean
+}
+
+export async function previewBackupFiles(files: File[]): Promise<ImportPreview> {
+  const fd = new FormData()
+  for (const f of files) fd.append('files', f, f.name)
+  const res = await fetch(`${MGMT}/onehub/data/preview`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${currentKey()}` },
+    body: fd,
+  })
+  const payload = await res.json().catch(() => ({}))
+  if (!res.ok) throw new ApiError(res.status, payload?.error ?? `${res.status} ${res.statusText}`)
+  const p = payload.preview as ImportPreview
+  return {
+    ...p,
+    oauth_accounts: p?.oauth_accounts ?? [],
+    upstream_provider_names: p?.upstream_provider_names ?? [],
+  }
+}
+
+export async function importBackupFiles(
+  files: File[],
+  opts: BackupImportOptions,
+): Promise<{ status: string; summary: ImportSummary }> {
+  const fd = new FormData()
+  fd.append('mode', opts.mode)
+  fd.append('import_oauth', opts.import_oauth ? 'true' : 'false')
+  fd.append('replace_oauth', opts.replace_oauth ? 'true' : 'false')
+  fd.append('import_config', opts.import_config ? 'true' : 'false')
+  fd.append('preserve_server_network', opts.preserve_server_network ? 'true' : 'false')
+  fd.append('import_keys', opts.import_keys ? 'true' : 'false')
+  fd.append('import_optimizer', opts.import_optimizer ? 'true' : 'false')
+  fd.append('import_telemetry', opts.import_telemetry ? 'true' : 'false')
+  for (const f of files) fd.append('files', f, f.name)
+
+  const res = await fetch(`${MGMT}/onehub/data/import`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${currentKey()}` },
+    body: fd,
+  })
+  const payload = await res.json().catch(() => ({}))
+  if (!res.ok) throw new ApiError(res.status, payload?.error ?? `${res.status} ${res.statusText}`)
+  return payload
 }
 
 export const importBackupJSON = (bundle: unknown, mode: 'merge' | 'replace', importKeys: boolean) =>
