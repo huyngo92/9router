@@ -175,6 +175,62 @@ func (e *Engine) ResolveComboPlan(requestedModel string, doc *ojson.Doc, isTarge
 	return out, combo.Name, res.strategy, len(out) > 0
 }
 
+// ResolveComboPlanWithDynamic first checks saved Combos/inline expressions, and if requestedModel is
+// a built-in auto-* combo name (auto-strong, auto-smart, auto-roll, auto-balanced, auto-fast) that is
+// not yet in SQLite (e.g. fresh container or pruned tier), synthesizes it on the fly from live models.
+func (e *Engine) ResolveComboPlanWithDynamic(
+	requestedModel string,
+	doc *ojson.Doc,
+	manager *coreauth.Manager,
+	store *onehubkeys.Store,
+	isTargetAvail TargetAvailability,
+) ([]ComboTarget, string, string, bool) {
+	if targets, name, strat, ok := e.ResolveComboPlan(requestedModel, doc, isTargetAvail); ok && len(targets) > 0 {
+		return targets, name, strat, true
+	}
+	cfg := e.Config()
+	if !IsBuiltInAutoComboName(requestedModel, cfg.AutoCombo.Prefix) {
+		return nil, "", "", false
+	}
+
+	base, suffix := splitModelSuffix(strings.TrimSpace(requestedModel))
+	needle := strings.ToLower(base)
+
+	// 1. Synthesize dynamically from live AuthManager + Registry when available.
+	if manager != nil {
+		autoCfg := cfg.AutoCombo
+		autoCfg.CreateTierCombos = true
+		synthCombos, _ := BuildAutoCombos(CollectWorkingCandidates(manager, store, false), autoCfg)
+		for i := range synthCombos {
+			if strings.ToLower(synthCombos[i].Name) == needle && len(synthCombos[i].Models) > 0 {
+				seq := e.rrCounter(synthCombos[i].Name)
+				res := orderComboTargets(synthCombos[i].Models, synthCombos[i].Strategy, synthCombos[i].ComplexityThresholdChars, doc, isTargetAvail, seq)
+				out := make([]ComboTarget, len(res.targets))
+				for idx, t := range res.targets {
+					cp := t
+					if suffix != "" && !strings.Contains(cp.Model, "(") {
+						cp.Model += suffix
+					}
+					out[idx] = cp
+				}
+				return out, synthCombos[i].Name, res.strategy, len(out) > 0
+			}
+		}
+	}
+
+	// 2. Fallback to any existing saved auto-smart / auto-roll combo in cfg.Combos.
+	prefix := cfg.AutoCombo.Prefix
+	if prefix == "" {
+		prefix = "auto"
+	}
+	for _, alt := range []string{prefix + "-smart", prefix + "-roll", prefix + "-balanced", prefix + "-fast"} {
+		if targets, name, strat, ok := e.ResolveComboPlan(alt+suffix, doc, isTargetAvail); ok && len(targets) > 0 {
+			return targets, name, strat, true
+		}
+	}
+	return nil, "", "", false
+}
+
 type orderedComboResult struct {
 	targets  []ComboTarget
 	strategy string
@@ -409,11 +465,11 @@ func Middleware(authManager *coreauth.Manager) gin.HandlerFunc {
 			}
 		}
 
-		// 2. Multi-Provider Combo / Inline Multi-Provider Plan / Automatic Emergency Rescue Tail
+		// 2. Multi-Provider Combo / Inline Multi-Provider Plan / Dynamic Auto-Combo Synthesis / Rescue Tail
 		var comboCandidates []ComboTarget
 		var comboName, comboStrat string
-		if model != "" && (len(cfg.Combos) > 0 || strings.ContainsAny(model, "|,")) {
-			candidates, cbName, strat, matched := eng.ResolveComboPlan(model, doc, targetAvail)
+		if model != "" && (len(cfg.Combos) > 0 || strings.ContainsAny(model, "|,") || IsBuiltInAutoComboName(model, cfg.AutoCombo.Prefix)) {
+			candidates, cbName, strat, matched := eng.ResolveComboPlanWithDynamic(model, doc, authManager, store, targetAvail)
 			if matched && len(candidates) > 0 {
 				comboCandidates = candidates
 				comboName = cbName

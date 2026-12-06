@@ -74,7 +74,11 @@ func (s *Server) setupRoutes() {
 	{
 		v1.GET("/models", s.unifiedModelsHandler(openaiHandlers, claudeCodeHandlers))
 		v1.GET("/models/*model", func(c *gin.Context) {
-			c.Set(handlers.ModelDetailIDContextKey, strings.TrimPrefix(c.Param("model"), "/"))
+			detailID := strings.TrimPrefix(c.Param("model"), "/")
+			if s.tryServeOneHubVirtualModelDetail(c, detailID) {
+				return
+			}
+			c.Set(handlers.ModelDetailIDContextKey, detailID)
 			s.unifiedModelsHandler(openaiHandlers, claudeCodeHandlers)(c)
 		})
 		v1.POST("/chat/completions", s.withOneHubMultiProviderFailover(openaiHandlers.ChatCompletions))
