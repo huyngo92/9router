@@ -13,7 +13,7 @@ RUN npm run build
 # ==============================================================================
 # Stage 2: Build ONEhub Proxy Go Binary (CGO enabled for C-ABI dynamic plugins)
 # ==============================================================================
-FROM golang:1.25-bookworm AS go-builder
+FROM golang:bookworm AS go-builder
 ENV GOTOOLCHAIN=auto
 WORKDIR /src
 
