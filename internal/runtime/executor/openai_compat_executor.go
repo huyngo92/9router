@@ -42,6 +42,10 @@ func ensureOpenAICompatUserAgent(r *http.Request, clientHeaders ...http.Header) 
 	if r == nil {
 		return
 	}
+	if r.URL != nil && isCloudflareProtectedOpenAICompatHost(r.URL.Host) {
+		r.Header.Set("User-Agent", openAICompatCloudSDKUserAgent)
+		return
+	}
 	misc.EnsureHeader(r.Header, util.ResolveClientHeaders(r, clientHeaders...), "User-Agent", openAICompatDefaultUserAgent)
 }
 
@@ -231,6 +235,26 @@ func (e *OpenAICompatExecutor) executeWithCredentials(ctx context.Context, auth 
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		b, errRead := io.ReadAll(httpResp.Body)
+		if isCloudflare1010Block(httpResp.StatusCode, b) {
+			_ = httpResp.Body.Close()
+			fallbackUA := openAICompatCloudSDKUserAgent
+			if httpReq.Header.Get("User-Agent") == openAICompatCloudSDKUserAgent {
+				fallbackUA = openAICompatBrowserFallbackUA
+			}
+			log.Infof("openai compat executor: Cloudflare 1010 User-Agent block on %s; retrying with safe User-Agent", baseModel)
+			if retryReq, errRetryReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(translated)); errRetryReq == nil {
+				retryReq.Header = httpReq.Header.Clone()
+				retryReq.Header.Set("User-Agent", fallbackUA)
+				if retryResp, errRetry := httpClient.Do(retryReq); errRetry == nil {
+					httpResp = retryResp
+					httpReq.Header.Set("User-Agent", fallbackUA)
+					if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
+						goto nonStreamSuccess
+					}
+					b, errRead = io.ReadAll(httpResp.Body)
+				}
+			}
+		}
 		if httpResp.StatusCode == http.StatusPaymentRequired {
 			if clampedBody, clampedMax, okClamp := clampPayloadMaxTokensFrom402(translated, b); okClamp {
 				_ = httpResp.Body.Close()
@@ -492,6 +516,26 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		b, errRead := io.ReadAll(httpResp.Body)
+		if isCloudflare1010Block(httpResp.StatusCode, b) {
+			_ = httpResp.Body.Close()
+			fallbackUA := openAICompatCloudSDKUserAgent
+			if httpReq.Header.Get("User-Agent") == openAICompatCloudSDKUserAgent {
+				fallbackUA = openAICompatBrowserFallbackUA
+			}
+			log.Infof("openai compat executor: Cloudflare 1010 User-Agent block on %s; retrying with safe User-Agent", baseModel)
+			if retryReq, errRetryReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(translated)); errRetryReq == nil {
+				retryReq.Header = httpReq.Header.Clone()
+				retryReq.Header.Set("User-Agent", fallbackUA)
+				if retryResp, errRetry := httpClient.Do(retryReq); errRetry == nil {
+					httpResp = retryResp
+					httpReq.Header.Set("User-Agent", fallbackUA)
+					if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
+						goto streamSuccess
+					}
+					b, errRead = io.ReadAll(httpResp.Body)
+				}
+			}
+		}
 		if httpResp.StatusCode == http.StatusPaymentRequired {
 			if clampedBody, clampedMax, okClamp := clampPayloadMaxTokensFrom402(translated, b); okClamp {
 				_ = httpResp.Body.Close()

@@ -16,6 +16,9 @@ var (
 		"image": {}, "images": {}, "imagen": {}, "dall": {},
 		"tts": {}, "whisper": {}, "audio": {}, "transcribe": {},
 		"moderation": {}, "veo": {}, "sora": {}, "rerank": {}, "realtime": {},
+		"guard": {}, "safeguard": {}, "nemoguard": {}, "promptguard": {}, "shield": {},
+		"pii": {}, "gliner": {}, "ocr": {}, "voxtral": {}, "canary": {},
+		"bge": {}, "reranker": {}, "classifier": {}, "allam": {},
 	}
 	fastModelTokens = map[string]struct{}{
 		"haiku": {}, "flash": {}, "mini": {}, "nano": {}, "lite": {},
@@ -53,7 +56,17 @@ func tokenizeModelID(id string) []string {
 	return out
 }
 
-// IsChatModelID reports whether modelID looks like a chat/coding LLM rather than embedding/audio/video/image.
+// IsPaidModelOnOpenRouterFree reports whether modelID is a non-:free model inside an openrouter-free provider group.
+func IsPaidModelOnOpenRouterFree(provider, modelID string) bool {
+	lp := strings.ToLower(strings.TrimSpace(provider))
+	if !strings.Contains(lp, "openrouter") || !strings.Contains(lp, "free") {
+		return false
+	}
+	lm := strings.ToLower(strings.TrimSpace(modelID))
+	return lm != "openrouter/free" && !strings.HasSuffix(lm, ":free")
+}
+
+// IsChatModelID reports whether modelID looks like a chat/coding LLM rather than embedding/audio/video/image/guard.
 func IsChatModelID(id string) bool {
 	if strings.TrimSpace(id) == "" {
 		return false
@@ -167,7 +180,7 @@ func CollectWorkingCandidates(manager *coreauth.Manager, store *onehubkeys.Store
 				continue
 			}
 			modelID := strings.TrimSpace(info.ID)
-			if modelID == "" || !IsChatModelID(modelID) {
+			if modelID == "" || !IsChatModelID(modelID) || IsPaidModelOnOpenRouterFree(provider, modelID) {
 				continue
 			}
 			if a.Prefix != "" && !strings.HasPrefix(strings.ToLower(modelID), strings.ToLower(a.Prefix)+"/") {

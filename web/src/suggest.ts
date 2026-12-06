@@ -16,7 +16,14 @@ export const TIERS: { id: Tier; label: string; hint: string }[] = [
 // substrings such as "mini" inside "gemini" do not count.
 const tokens = (id: string) => id.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
 
-const NON_CHAT = new Set(['embed', 'embedding', 'embeddings', 'image', 'images', 'imagen', 'dall', 'tts', 'whisper', 'audio', 'transcribe', 'moderation', 'veo', 'sora', 'rerank', 'realtime'])
+const NON_CHAT = new Set([
+  'embed', 'embedding', 'embeddings',
+  'image', 'images', 'imagen', 'dall',
+  'tts', 'whisper', 'audio', 'transcribe', 'voxtral',
+  'moderation', 'veo', 'sora', 'rerank', 'reranker', 'realtime',
+  'guard', 'safeguard', 'nemoguard', 'promptguard', 'shield',
+  'pii', 'gliner', 'ocr', 'canary', 'bge', 'classifier', 'allam',
+])
 const FAST = new Set(['haiku', 'flash', 'mini', 'nano', 'lite', 'luna', 'small', 'fast', 'spark', 'instant', 'turbo', 'tiny', 'air'])
 // Effort suffixes such as -high / -xhigh describe a thinking level, not a model tier, so they are not listed.
 const STRONG = new Set(['opus', 'fable', 'astra', 'ultra', 'pro', 'max', 'large', 'wonder', 'reasoner', 'k3', 'o1', 'o3', 'o4'])

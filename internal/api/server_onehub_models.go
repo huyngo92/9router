@@ -681,7 +681,13 @@ func (s *Server) transformOneHubModelList(sourceFormat string, body []byte) []by
 		if cleanID == "" {
 			return false
 		}
-		return store.IsModelGloballyBlocked(cleanID, activeProvMap[strings.ToLower(cleanID)])
+		lowerID := strings.ToLower(cleanID)
+		for _, bad := range []string{"prompt-guard", "safeguard", "nemoguard", "gliner", "allam-2"} {
+			if strings.Contains(lowerID, bad) {
+				return true
+			}
+		}
+		return store.IsModelGloballyBlocked(cleanID, activeProvMap[lowerID])
 	}
 
 	changed := false

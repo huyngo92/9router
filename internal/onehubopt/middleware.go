@@ -391,6 +391,24 @@ func Middleware(authManager *coreauth.Manager) gin.HandlerFunc {
 			}
 		}
 
+		// 1b. If a chat/messages client mistakenly targets a non-chat guard/classifier model (e.g. prompt-guard, allam-2-7b),
+		// automatically redirect to the best enabled Combo (auto-fast / auto-smart / auto-roll) when available.
+		if model != "" && !strings.ContainsAny(model, "|,@") && !IsChatModelID(model) && len(cfg.Combos) > 0 {
+			for _, preferred := range []string{cfg.AutoCombo.Prefix + "-fast", cfg.AutoCombo.Prefix + "-smart", cfg.AutoCombo.Prefix + "-roll"} {
+				for _, cb := range cfg.Combos {
+					if cb.Enabled && len(cb.Models) > 0 && strings.EqualFold(cb.Name, preferred) {
+						model = cb.Name
+						_ = doc.Set("model", model)
+						mutated = true
+						break
+					}
+				}
+				if mutated {
+					break
+				}
+			}
+		}
+
 		// 2. Multi-Provider Combo / Inline Multi-Provider Plan / Automatic Emergency Rescue Tail
 		var comboCandidates []ComboTarget
 		var comboName, comboStrat string
