@@ -1,53 +1,65 @@
-# syntax=docker/dockerfile:1.7
-ARG NODE_IMAGE=node:22-alpine
-FROM ${NODE_IMAGE} AS base
-WORKDIR /app
+# syntax=docker/dockerfile:1
 
-FROM base AS builder
-
-RUN apk --no-cache upgrade && apk --no-cache add python3 make g++ linux-headers
-
-COPY package.json ./
-RUN --mount=type=cache,target=/root/.npm \
-  npm install
-
-COPY . ./
-ENV NEXT_TELEMETRY_DISABLED=1
+# ==============================================================================
+# Stage 1: Build Embedded React Web Console
+# ==============================================================================
+FROM node:20-alpine AS web-builder
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
 RUN npm run build
 
-FROM ${NODE_IMAGE} AS runner
+# ==============================================================================
+# Stage 2: Build ONEhub Proxy Go Binary (CGO enabled for C-ABI dynamic plugins)
+# ==============================================================================
+FROM golang:1.25-bookworm AS go-builder
+ENV GOTOOLCHAIN=auto
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+COPY --from=web-builder /src/internal/onehubui/dist ./internal/onehubui/dist
+
+ARG VERSION=render
+ARG COMMIT=none
+ARG BUILD_DATE=unknown
+
+RUN CGO_ENABLED=1 go build \
+    -trimpath \
+    -ldflags="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}" \
+    -o /out/onehub-proxy ./cmd/server
+
+# ==============================================================================
+# Stage 3: Minimal Production Runtime (Render / Cloud Run / Fly.io / VPS)
+# ==============================================================================
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    tzdata \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
-LABEL org.opencontainers.image.title="9router"
+RUN mkdir -p /app/data/auths /app/plugins
 
-ENV NODE_ENV=production
-ENV PORT=20128
-ENV HOSTNAME=0.0.0.0
-ENV NEXT_TELEMETRY_DISABLED=1
-ENV DATA_DIR=/app/data
+COPY --from=go-builder /out/onehub-proxy /app/onehub-proxy
+COPY config.simple.yaml /app/config.simple.yaml
+COPY config.example.yaml /app/config.example.yaml
+COPY scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/onehub-proxy /app/docker-entrypoint.sh
 
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/.next/static ./.next/static
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/custom-server.js ./custom-server.js
-COPY --from=builder /app/open-sse ./open-sse
-# Next file tracing can omit sibling files; MITM runs server.js as a separate process.
-COPY --from=builder /app/src/mitm ./src/mitm
-# Standalone node_modules may omit deps only required by the MITM child process.
-COPY --from=builder /app/node_modules/node-forge ./node_modules/node-forge
-# Ensure `next` is available at runtime in case tracing did not include it.
-COPY --from=builder /app/node_modules/next ./node_modules/next
+ENV HOST=0.0.0.0 \
+    PORT=10000 \
+    ONEHUB_DATA_DIR=/app/data
 
-RUN mkdir -p /app/data && chown -R node:node /app && \
-  mkdir -p /app/data-home && chown node:node /app/data-home && \
-  ln -sf /app/data-home /root/.9router 2>/dev/null || true
+EXPOSE 10000 8317
 
-# Fix permissions at runtime (handles mounted volumes)
-RUN apk --no-cache upgrade && apk --no-cache add su-exec && \
-  printf '#!/bin/sh\nchown -R node:node /app/data /app/data-home 2>/dev/null\nexec su-exec node "$@"\n' > /entrypoint.sh && \
-  chmod +x /entrypoint.sh
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${PORT:-10000}/healthz" || exit 1
 
-EXPOSE 20128
-
-ENTRYPOINT ["/entrypoint.sh"]
-CMD ["node", "custom-server.js"]
+ENTRYPOINT ["/app/docker-entrypoint.sh"]

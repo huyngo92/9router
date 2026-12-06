@@ -1,0 +1,65 @@
+# ONEhub Proxy - starter configuration.
+# Copy to config.yaml:  cp config.simple.yaml config.yaml
+# Every advanced option is documented in config.example.yaml and editable at http://127.0.0.1:8317/ui/
+config-version: 8
+
+server:
+  # "127.0.0.1" = only this machine can connect. Use "" to listen on all interfaces (LAN / VPS).
+  host: "127.0.0.1"
+  port: 8317
+  shutdown-timeout: 10
+  response-compression:
+    enabled: true
+    min-bytes: 1024
+
+management:
+  # Password for the web console at http://127.0.0.1:8317/ui/
+  # It is hashed automatically on first start. Leave empty to disable the console entirely.
+  secret-key: "CHANGE-ME-to-a-strong-password"
+  # Allow opening the console from other machines (needed on a VPS).
+  allow-remote: false
+  disable-control-panel: false
+  disable-auto-update-panel: true
+
+access:
+  # Keys your apps (Claude Code, Codex, Cursor, SDKs...) use to call the proxy.
+  # The template value below keeps the proxy API locked until you replace it
+  # (here or in the web console > "Khoá truy cập").
+  api-keys:
+    - "your-api-key-1"
+
+routing:
+  strategy: "round-robin"
+  session-affinity: true
+  session-affinity-ttl: "1h"
+  session-affinity-rebind-on: "quota"
+  retry:
+    request-retry: 3
+    max-retry-interval: 30
+  cooldown:
+    disable-cooling: false
+
+oauth:
+  # Where OAuth account files are stored.
+  auth-dir: "~/.onehub-proxy"
+  providers:
+    antigravity:
+      sensitive-words-replace:
+        You are Claude Code: "You are a helpful coding assistant"
+      sensitive-patterns-replace:
+        - pattern: '(?m)^IMPORTANT: Assist with authorized security testing[^\n]*\n?'
+          replacement: ""
+        - pattern: '(?m)^ - Text inside <pasted_content> tags[^\n]*\n?'
+          replacement: ""
+      antigravity-credits: true
+
+observability:
+  logs:
+    logging-to-file: true
+    debug: false
+    logs-max-total-size-mb: 100
+    error-logs-max-files: 10
+    request-log: false
+  usage:
+    usage-statistics-enabled: true
+    redis-usage-queue-retention-seconds: 60

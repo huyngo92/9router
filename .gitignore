@@ -1,88 +1,94 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+# Binaries
+cli-proxy-api
+onehub-proxy
+/dist/
+!internal/onehubui/dist/
+!internal/onehubui/dist/**
+*.exe
 
-# dependencies
-/node_modules
-/.pnp
-.pnp.*
-.yarn/*
-!.yarn/patches
-!.yarn/plugins
-!.yarn/releases
-!.yarn/versions
-
-# testing
-/coverage
-
-# next.js
-/.next/
-/.next-cli-build/
-/out/
-cli/.build-home/
-product
-# production
-/build
-.idea/
-
-# misc
-.DS_Store
-*.pem
-
-# debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
-
-# env files (can opt-in for committing if needed)
-.env*
+# Configuration & Secrets (never commit real keys or local data)
+config.yaml
+config.local.yaml
+config.*.local.yaml
+onehub-keys.json
+onehub-backup*.json
+.env
+.env.*
 !.env.example
 
-# vercel
-.vercel
+# SQLite & local KV databases
+onehub-data.db
+onehub-data.db-shm
+onehub-data.db-wal
+*.db
+*.db-shm
+*.db-wal
+*.bolt
+*.cds
 
-# typescript
-*.tsbuildinfo
-next-env.d.ts
+# Web UI dependencies (the built UI in internal/onehubui/dist is committed)
+web/node_modules/
 
-.bin/*
-data/
-logs/*
-source/*
-.cursor/*
+# Generated content & logs
+bin/*
+/logs
+logs/
+*.log
+conv/*
+temp/*
+refs/*
+plugins/*
+examples/plugin/bin/*
+
+# Storage backends
+pgstore/*
+gitstore/*
+objectstore/*
+
+# Static assets
+static/*
+
+# Authentication data
+auths/*
+!auths/.gitkeep
+
+# Documentation
 docs/*
-!docs/ARCHITECTURE.md
-test/*
-open-sse/test/*
-RM.vn.md
-RM.md
-cursor/*
-PUBLIC.md
-Thanks.md
-PUBLIC.en.md
-PR/*
-package-lock.json
+!docs/management-api-v8.md
+!docs/websocket-tunnel.md
+!docs/websocket-tunnel_CN.md
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+AGENTS.override.md
 
+# Tooling metadata
+.vscode/*
+.worktrees/
+.codex/*
+.claude/*
+.claude
+.gemini/*
+.serena/*
+.agent/*
+.agents
+.pi
+.agents/*
+.opencode/*
+.idea/*
+.beads/*
+.bmad/*
+_bmad/*
+_bmad-output/*
+.gocache/
+.gitnexus/
 
-#Ignore vscode AI rules
-.github/instructions/codacy.instructions.md
-README1.md
-deploy*.sh
-ecosystem.config.*
+# macOS
+.DS_Store
+._*
 
-scripts/agSniffer/*
-gitbooks/*
-gitbook/README.md
+# Local LLM Wiki vault
+.llm-wiki
 
-# Refactor backup reference (do not bundle/lint)
-open-sse.old/
-.graphifyignore
-graphify-out/*
-
-# Local-only working dirs (notes, vendored repos, scripts, skills)
-.claude/
-.docs/
-.repo/
-.script/
-.codegraph/
-.PR/
-.next-analyze/*
+# Local run artifacts
+.onehub-credentials.txt

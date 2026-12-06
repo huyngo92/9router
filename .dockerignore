@@ -1,32 +1,22 @@
-# VCS
 .git
-**/.git
-
-# Editor
+.github
 .vscode
-**/.vscode
-
-# Dependencies and build output
-node_modules
-.next
-out
-build
-dist
-coverage
-
-# Runtime data and logs
-data
-logs
-
-# Local env files (inject at runtime via --env-file or -e)
-.env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-
-# Debug logs
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
+.idea
+.DS_Store
+web/node_modules
+config.yaml
+config.local.yaml
+*.db
+*.db-shm
+*.db-wal
+*.log
+onehub-keys.json
+.onehub-credentials.txt
+onehub-proxy
+dist/
+auths/*
+!auths/.gitkeep
+plugins/*
+logs/
+assets/readme/*.png
+assets/readme/*.jpg

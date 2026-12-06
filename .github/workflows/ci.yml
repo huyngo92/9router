@@ -1,0 +1,251 @@
+name: CI/CD — Build, Test & Deploy to Render
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+    inputs:
+      clear_render_cache:
+        description: "Clear Render build cache before deploying"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  # ============================================================================
+  # 1. CI Gate: Build Web UI, Run Unit Tests & Smoke-Test Binary
+  # ============================================================================
+  build-and-test:
+    name: Test & Smoke Check (Go + Web UI)
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: auto
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Embedded Web Console
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Unit Tests
+        run: |
+          go test -v -run TestEnsureCloudBootstrapAndRuntimeOverrides ./cmd/server
+          go test -v ./internal/onehubkeys ./internal/onehubopt
+
+      - name: Build ONEhub Proxy & Run Live /healthz Smoke Test
+        run: |
+          go build -trimpath -o onehub-proxy ./cmd/server
+          mkdir -p /tmp/onehub-ci-smoke
+          RENDER=true PORT=18317 HOST=127.0.0.1 \
+            ONEHUB_DATA_DIR=/tmp/onehub-ci-smoke \
+            MANAGEMENT_PASSWORD=ci-smoke-admin-secret \
+            ONEHUB_API_KEY=sk-onehub-ci-smoke-key \
+            ./onehub-proxy &
+          SERVER_PID=$!
+          trap "kill ${SERVER_PID} 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18317/healthz | grep -q '"ok"'; then
+              echo "Health check passed on attempt ${i}"
+              curl -fsS http://127.0.0.1:18317/ui/ >/dev/null
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Server failed /healthz smoke test" >&2
+          exit 1
+
+  # ============================================================================
+  # 2. Container Build & Publish to GHCR (Fast Pre-Built Image for Render)
+  # ============================================================================
+  docker-image:
+    name: Docker Build & Push (GHCR)
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    outputs:
+      image_uri: ${{ steps.meta.outputs.image_uri }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: meta
+        run: |
+          IMAGE_REPO=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "image_repo=${IMAGE_REPO}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "image_uri=${IMAGE_REPO}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & Push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ steps.meta.outputs.image_repo }}:latest
+            ${{ steps.meta.outputs.image_repo }}:sha-${{ steps.meta.outputs.short_sha }}
+          build-args: |
+            VERSION=1.0.0
+            COMMIT=${{ steps.meta.outputs.short_sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ============================================================================
+  # 3. Continuous Deployment to Render (Deploy Hook OR Render REST API)
+  # ============================================================================
+  deploy-render:
+    name: Deploy to Render
+    needs: [build-and-test, docker-image]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+      RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+      RENDER_SERVICE_URL: ${{ secrets.RENDER_SERVICE_URL || vars.RENDER_SERVICE_URL }}
+      CLEAR_CACHE: ${{ inputs.clear_render_cache || 'false' }}
+      IMAGE_URI: ${{ needs.docker-image.outputs.image_uri }}
+    steps:
+      - name: Trigger Render Deployment
+        run: |
+          set -euo pipefail
+
+          # Case 1: Full Render REST API (supports live status polling)
+          if [ -n "${RENDER_API_KEY}" ] && [ -n "${RENDER_SERVICE_ID}" ]; then
+            echo "Triggering Render deploy via Render REST API for service ${RENDER_SERVICE_ID}..."
+            CACHE_MODE="do_not_clear"
+            if [ "${CLEAR_CACHE}" = "true" ]; then
+              CACHE_MODE="clear"
+            fi
+
+            RESPONSE=$(curl -fsS -X POST \
+              "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys" \
+              -H "Authorization: Bearer ${RENDER_API_KEY}" \
+              -H "Accept: application/json" \
+              -H "Content-Type: application/json" \
+              -d "{\"clearCache\":\"${CACHE_MODE}\"}")
+
+            DEPLOY_ID=$(python3 -c 'import json,sys; data=json.load(sys.stdin); d=data.get("deploy", data); print(d.get("id",""))' <<< "${RESPONSE}")
+            echo "Render deploy created: ${DEPLOY_ID}"
+
+            if [ -n "${DEPLOY_ID}" ]; then
+              for attempt in $(seq 1 60); do
+                sleep 10
+                STATUS_JSON=$(curl -fsS \
+                  "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys/${DEPLOY_ID}" \
+                  -H "Authorization: Bearer ${RENDER_API_KEY}" \
+                  -H "Accept: application/json")
+                STATUS=$(python3 -c 'import json,sys; data=json.load(sys.stdin); d=data.get("deploy", data); print(d.get("status","unknown"))' <<< "${STATUS_JSON}")
+                echo "[Attempt ${attempt}/60] Render deploy status: ${STATUS}"
+                case "${STATUS}" in
+                  live)
+                    echo "### 🚀 Deployed to Render Successfully!" >> "$GITHUB_STEP_SUMMARY"
+                    echo "- **Service ID**: \`${RENDER_SERVICE_ID}\`" >> "$GITHUB_STEP_SUMMARY"
+                    echo "- **Deploy ID**: \`${DEPLOY_ID}\`" >> "$GITHUB_STEP_SUMMARY"
+                    echo "- **GHCR Image**: \`${IMAGE_URI}\`" >> "$GITHUB_STEP_SUMMARY"
+                    break
+                    ;;
+                  build_failed|update_failed|canceled|deactivated|pre_deploy_failed)
+                    echo "Render deployment failed with status: ${STATUS}" >&2
+                    exit 1
+                    ;;
+                esac
+              done
+            fi
+
+          # Case 2: Render Deploy Hook URL (1-Secret zero-config setup)
+          elif [ -n "${RENDER_DEPLOY_HOOK_URL}" ]; then
+            echo "Triggering Render deploy via Deploy Hook..."
+            HOOK_URL="${RENDER_DEPLOY_HOOK_URL}"
+            if [ "${CLEAR_CACHE}" = "true" ]; then
+              case "${HOOK_URL}" in
+                *\?*) HOOK_URL="${HOOK_URL}&clearCache=true" ;;
+                *)    HOOK_URL="${HOOK_URL}?clearCache=true" ;;
+              esac
+            fi
+
+            HTTP_CODE=$(curl -sS -o /tmp/render_hook_resp.txt -w "%{http_code}" -X POST "${HOOK_URL}")
+            if [ "${HTTP_CODE}" -lt 200 ] || [ "${HTTP_CODE}" -ge 300 ]; then
+              echo "Render Deploy Hook returned HTTP ${HTTP_CODE}:" >&2
+              cat /tmp/render_hook_resp.txt >&2
+              exit 1
+            fi
+            echo "Render Deploy Hook accepted (HTTP ${HTTP_CODE})."
+            {
+              echo "### 🚀 Render Deployment Triggered!"
+              echo "- **Method**: Render Deploy Hook (\`HTTP ${HTTP_CODE}\`)"
+              echo "- **GHCR Image Ready**: \`${IMAGE_URI}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+
+          # Case 3: Secrets not configured yet — keep pipeline green and show instructions
+          else
+            echo "Render secrets not configured yet; skipping CD trigger."
+            {
+              echo "### ℹ️ Render CD Ready — Waiting for GitHub Secret"
+              echo "CI build, smoke test, and GHCR image (\`${IMAGE_URI}\`) succeeded!"
+              echo ""
+              echo "To activate automatic Render deploys on push, add **one** of the following in **Settings → Secrets and variables → Actions**:"
+              echo "1. **Simplest (Recommended)**: \`RENDER_DEPLOY_HOOK_URL\` *(copy from Render Dashboard → Service → Settings → Deploy Hook)*"
+              echo "2. **Full API Polling**: \`RENDER_API_KEY\` + \`RENDER_SERVICE_ID\`"
+              echo "3. *(Optional)* \`RENDER_SERVICE_URL\` (e.g. \`https://onehub-proxy.onrender.com\`) to verify \`/healthz\` after deploy."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+      - name: Verify Live Render /healthz Endpoint
+        if: env.RENDER_SERVICE_URL != '' && (env.RENDER_DEPLOY_HOOK_URL != '' || env.RENDER_API_KEY != '')
+        run: |
+          BASE_URL="${RENDER_SERVICE_URL%/}"
+          echo "Verifying live health check at ${BASE_URL}/healthz ..."
+          for i in $(seq 1 24); do
+            if curl -fsS "${BASE_URL}/healthz" | grep -q '"ok"'; then
+              echo "Live Render service is healthy at ${BASE_URL}/ui/"
+              echo "- **Live URL**: ${BASE_URL}/ui/ (\`/healthz = ok\`)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Warning: ${BASE_URL}/healthz did not respond within timeout (service may still be building on Render)." >&2
+          exit 0

@@ -1,0 +1,26 @@
+# Render Blueprint (Infrastructure-as-Code)
+# Deploy via Render Dashboard -> New -> Blueprint, or automatically via GitHub Actions (.github/workflows/ci.yml)
+services:
+  - type: web
+    name: onehub-proxy
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    # Disable Render's raw git push auto-deploy so GitHub Actions CI tests gate every production release.
+    autoDeploy: false
+    healthCheckPath: /healthz
+    envVars:
+      - key: HOST
+        value: "0.0.0.0"
+      - key: PORT
+        value: "10000"
+      - key: ONEHUB_DATA_DIR
+        value: "/app/data"
+      - key: MANAGEMENT_PASSWORD
+        generateValue: true
+      - key: ONEHUB_API_KEY
+        generateValue: true
+    # Optional: Uncomment the disk block below on Render Starter+ plans to persist SQLite, Combos & OAuth tokens across redeploys:
+    # disk:
+    #   name: onehub-data
+    #   mountPath: /app/data
+    #   sizeGB: 1
