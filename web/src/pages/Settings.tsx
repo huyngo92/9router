@@ -13,6 +13,7 @@ import {
   exportBackupZip,
   fmtBytes,
   getBackupStatus,
+  getCloudSeed,
   getConfigPath,
   getKey,
   importBackupFiles,
@@ -1249,8 +1250,33 @@ function BackupPanel({ onSystemRestored }: { onSystemRestored?: () => void }) {
   })
 
   const [busy, setBusy] = useState(false)
+  const [seedInfo, setSeedInfo] = useState<{ seed: string; size_bytes: number; copied: boolean } | null>(null)
   const [lastSummary, setLastSummary] = useState<ImportSummary | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+
+  const onCopyCloudSeed = async () => {
+    setBusy(true)
+    try {
+      const res = await getCloudSeed()
+      let copied = false
+      try {
+        await navigator.clipboard.writeText(res.seed)
+        copied = true
+      } catch {
+        copied = false
+      }
+      setSeedInfo({ seed: res.seed, size_bytes: res.size_bytes, copied })
+      toast(
+        copied
+          ? `Đã chép chuỗi ONEHUB_CLOUD_SEED (${fmtBytes(res.size_bytes)}) vào Clipboard!`
+          : `Đã tạo chuỗi ONEHUB_CLOUD_SEED (${fmtBytes(res.size_bytes)}) — hãy bấm sao chép bên dưới`,
+      )
+    } catch (e) {
+      toast(errorText(e), 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const onExportZip = async () => {
     setBusy(true)
@@ -1563,7 +1589,26 @@ function BackupPanel({ onSystemRestored }: { onSystemRestored?: () => void }) {
                 <IconDatabase size={13} />
                 <span>Chỉ tải SQLite (.db)</span>
               </button>
+              <button type="button" className="btn sm" disabled={busy} onClick={onCopyCloudSeed}>
+                <span>Tạo chuỗi ONEHUB_CLOUD_SEED (Render Free)</span>
+              </button>
             </div>
+
+            {seedInfo && (
+              <div className="alert info small" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6, marginBottom: 0 }}>
+                <div>
+                  <b>Chống mất dữ liệu trên Render Free ({fmtBytes(seedInfo.size_bytes)}):</b> Vào{' '}
+                  <b>Render → Environment</b>, tạo biến <code>ONEHUB_CLOUD_SEED</code> và dán chuỗi bên dưới. Mỗi khi Render ngủ 15 phút rồi thức dậy hoặc deploy mới, toàn bộ OAuth + API key + Combo sẽ tự nạp lại tức thì!
+                </div>
+                <textarea
+                  className="input mono xs"
+                  rows={3}
+                  readOnly
+                  value={seedInfo.seed}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+              </div>
+            )}
           </div>
         </Card>
 

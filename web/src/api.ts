@@ -765,6 +765,18 @@ export const getBackupStatus = () =>
     upstream_provider_names: r?.upstream_provider_names ?? [],
   }))
 
+export type CloudSeedResponse = {
+  status: string
+  seed: string
+  size_bytes: number
+  oauth_count: number
+  providers_count: number
+  combos_count: number
+  keys_count: number
+}
+
+export const getCloudSeed = () => mgmt<CloudSeedResponse>('/onehub/data/cloud-seed')
+
 export const exportBackupZip = (opts: BackupExportOptions = {}) =>
   triggerMgmtDownload(`/onehub/data/export.zip?${buildExportQuery(opts)}`, 'onehub-system-backup.zip')
 

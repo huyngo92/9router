@@ -199,4 +199,51 @@ oauth:
 	if len(reloadedCfg.APIKeys) != 2 {
 		t.Fatalf("expected both Render and local client API keys merged, got %v", reloadedCfg.APIKeys)
 	}
+
+	// 5. Verify ONEHUB_CLOUD_SEED round-trip auto-bootstraps a brand-new empty Render container after sleep!
+	wSeed := httptest.NewRecorder()
+	cSeed, _ := gin.CreateTestContext(wSeed)
+	cSeed.Request = httptest.NewRequest(http.MethodGet, "/v8/management/onehub/data/cloud-seed", nil)
+	srcHandler.ExportOneHubCloudSeed(cSeed)
+	if wSeed.Code != http.StatusOK {
+		t.Fatalf("ExportOneHubCloudSeed status = %d, body = %s", wSeed.Code, wSeed.Body.String())
+	}
+	var seedResp struct {
+		Seed string `json:"seed"`
+	}
+	if err := json.Unmarshal(wSeed.Body.Bytes(), &seedResp); err != nil || seedResp.Seed == "" {
+		t.Fatalf("invalid cloud seed response: %v", err)
+	}
+	t.Setenv("ONEHUB_CLOUD_SEED", seedResp.Seed)
+
+	coldDir := t.TempDir()
+	coldAuthDir := filepath.Join(coldDir, "auths")
+	_ = os.MkdirAll(coldAuthDir, 0o700)
+	coldCfgPath := filepath.Join(coldDir, "config.yaml")
+	_ = os.WriteFile(coldCfgPath, []byte(`config-version: 8
+server:
+  host: "0.0.0.0"
+  port: 10000
+access:
+  api-keys:
+    - "onhub-key-evm-render"
+oauth:
+  auth-dir: "`+filepath.ToSlash(coldAuthDir)+`"
+`), 0o600)
+	coldCfg, err := config.LoadConfig(coldCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onehubkeys.Configure(coldCfgPath)
+	coldHandler := NewHandler(coldCfg, coldCfgPath, coreauth.NewManager(nil, nil, nil))
+	seededCfg, seeded := coldHandler.BootstrapCloudSeedIfEmpty(nil)
+	if !seeded || seededCfg == nil {
+		t.Fatal("expected BootstrapCloudSeedIfEmpty to restore state on empty container")
+	}
+	if len(seededCfg.OpenAICompatibility) != 1 || seededCfg.OpenAICompatibility[0].Name != "nvidia-nim" {
+		t.Fatalf("expected nvidia-nim restored from ONEHUB_CLOUD_SEED, got %+v", seededCfg.OpenAICompatibility)
+	}
+	if _, err := os.Stat(filepath.Join(coldAuthDir, "claude-pro.json")); err != nil {
+		t.Fatalf("expected OAuth file restored from ONEHUB_CLOUD_SEED: %v", err)
+	}
 }

@@ -272,6 +272,16 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		s.mgmt.SetPostAuthPersistHook(optionState.postAuthPersistHook)
 	}
 	s.localPassword = optionState.localPassword
+	if seededCfg, seeded := s.mgmt.BootstrapCloudSeedIfEmpty(context.Background()); seeded && seededCfg != nil {
+		s.cfgMu.Lock()
+		prevCfg := s.cfg
+		s.cfg = seededCfg
+		s.cfgMu.Unlock()
+		s.applyAccessConfig(prevCfg, seededCfg)
+		s.exampleAPIKeySafeModeActive.Store(s.exampleAPIKeySafeModeRequired(seededCfg))
+		managementasset.SetCurrentConfig(seededCfg)
+		cfg = seededCfg
+	}
 
 	// Home heartbeat gate: when home is enabled, block all endpoints with 503 until the
 	// subscribe-config heartbeat connection is healthy.

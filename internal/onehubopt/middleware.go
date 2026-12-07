@@ -391,6 +391,52 @@ func isSimplePrompt(doc *ojson.Doc, thresholdChars int) bool {
 	return rawLen <= thresholdChars
 }
 
+// repairUnescapedJSONStringControlChars escapes raw \n, \r, and \t bytes inside
+// double-quoted JSON string literals (common in copy-pasted multi-line curl payloads).
+func repairUnescapedJSONStringControlChars(raw []byte) ([]byte, bool) {
+	out := make([]byte, 0, len(raw)+16)
+	inString := false
+	escaped := false
+	changed := false
+	for _, b := range raw {
+		if !inString {
+			if b == '"' {
+				inString = true
+			}
+			out = append(out, b)
+			continue
+		}
+		if escaped {
+			escaped = false
+			out = append(out, b)
+			continue
+		}
+		switch b {
+		case '\\':
+			escaped = true
+			out = append(out, b)
+		case '"':
+			inString = false
+			out = append(out, b)
+		case '\n':
+			out = append(out, '\\', 'n')
+			changed = true
+		case '\r':
+			out = append(out, '\\', 'r')
+			changed = true
+		case '\t':
+			out = append(out, '\\', 't')
+			changed = true
+		default:
+			out = append(out, b)
+		}
+	}
+	if !changed || !ojson.ValidBytes(out) {
+		return raw, false
+	}
+	return out, true
+}
+
 // Middleware applies Claude Tier Routing, multi-provider combo planning, RTK tool compression,
 // Anthropic prompt cache breakpoints, health-based auth exclusions, and SQLite exact response caching.
 func Middleware(authManager *coreauth.Manager) gin.HandlerFunc {
@@ -410,14 +456,19 @@ func Middleware(authManager *coreauth.Manager) gin.HandlerFunc {
 		eng := Default()
 		cfg := eng.Config()
 		rawBody, errRead := io.ReadAll(c.Request.Body)
+		mutated := false
+		if errRead == nil && len(rawBody) > 0 && !ojson.ValidBytes(rawBody) {
+			if repaired, ok := repairUnescapedJSONStringControlChars(rawBody); ok {
+				rawBody = repaired
+				mutated = true
+			}
+		}
 		if errRead != nil || len(rawBody) == 0 || !ojson.ValidBytes(rawBody) {
 			c.Request.Body = io.NopCloser(bytes.NewReader(rawBody))
 			c.Next()
 			return
 		}
 		doc := ojson.NewDoc(rawBody)
-
-		mutated := false
 		store := onehubkeys.Default()
 		rawModel := strings.TrimSpace(doc.Get("model").String())
 		model := rawModel
