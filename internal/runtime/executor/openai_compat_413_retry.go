@@ -15,6 +15,67 @@ const (
 	maxCompactedTargetBytes = 64000
 )
 
+// parseMaxTokensCeilingFrom400 extracts a model's completion-token ceiling N from HTTP 400/422 errors such as:
+// "`max_tokens` must be less than or equal to `16384`" or "supports at most 8192 completion tokens".
+func parseMaxTokensCeilingFrom400(statusCode int, body []byte) (int, bool) {
+	if (statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity) || len(body) == 0 {
+		return 0, false
+	}
+	lower := strings.ToLower(string(body))
+	if !strings.Contains(lower, "max_tokens") && !strings.Contains(lower, "max_completion_tokens") {
+		return 0, false
+	}
+	for _, marker := range []string{
+		"less than or equal to",
+		"supports at most",
+		"at most",
+		"maximum value of",
+		"maximum allowed is",
+		"must not exceed",
+		"<=",
+	} {
+		idx := strings.Index(lower, marker)
+		if idx < 0 {
+			continue
+		}
+		rest := lower[idx+len(marker):]
+		start := 0
+		for start < len(rest) && (rest[start] == ' ' || rest[start] == '`' || rest[start] == '\'' || rest[start] == '"' || rest[start] == ':') {
+			start++
+		}
+		end := start
+		for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+			end++
+		}
+		if end > start {
+			if val, err := strconv.Atoi(rest[start:end]); err == nil && val >= 256 && val <= 262144 {
+				return val, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// clampPayloadMaxTokensFrom400 lowers max_tokens / max_completion_tokens when an upstream returns HTTP 400/422
+// rejecting Claude Code's default max_tokens=32000 for exceeding the target model's completion limit (e.g. 16384 or 8192).
+func clampPayloadMaxTokensFrom400(payload []byte, statusCode int, errBody []byte) ([]byte, int, bool) {
+	ceiling, ok := parseMaxTokensCeilingFrom400(statusCode, errBody)
+	if !ok || len(payload) == 0 {
+		return nil, 0, false
+	}
+	var root map[string]any
+	if err := json.Unmarshal(payload, &root); err != nil || root == nil {
+		return nil, ceiling, false
+	}
+	beforeBytes, _ := json.Marshal(root)
+	clampMaxTokensMap(root, ceiling)
+	afterBytes, errEnc := json.Marshal(root)
+	if errEnc != nil || string(afterBytes) == string(beforeBytes) {
+		return nil, ceiling, false
+	}
+	return afterBytes, ceiling, true
+}
+
 // IsTokenLimit413Error reports whether an HTTP 413 response body indicates an upstream
 // token / TPM / ITPM / context-size limit (such as Groq free-tier 6k-12k ITPM caps)
 // rather than an oversized binary HTTP payload.

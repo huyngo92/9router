@@ -255,6 +255,23 @@ func (e *OpenAICompatExecutor) executeWithCredentials(ctx context.Context, auth 
 				}
 			}
 		}
+		if httpResp.StatusCode == http.StatusBadRequest || httpResp.StatusCode == http.StatusUnprocessableEntity {
+			if clampedBody, ceiling, okClamp := clampPayloadMaxTokensFrom400(translated, httpResp.StatusCode, b); okClamp {
+				_ = httpResp.Body.Close()
+				log.Infof("openai compat executor: %d max_tokens ceiling on %s; auto-clamped max_tokens to %d and retrying", httpResp.StatusCode, baseModel, ceiling)
+				if retryReq, errRetryReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(clampedBody)); errRetryReq == nil {
+					retryReq.Header = httpReq.Header.Clone()
+					if retryResp, errRetry := httpClient.Do(retryReq); errRetry == nil {
+						httpResp = retryResp
+						translated = clampedBody
+						if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
+							goto nonStreamSuccess
+						}
+						b, errRead = io.ReadAll(httpResp.Body)
+					}
+				}
+			}
+		}
 		if httpResp.StatusCode == http.StatusPaymentRequired {
 			if clampedBody, clampedMax, okClamp := clampPayloadMaxTokensFrom402(translated, b); okClamp {
 				_ = httpResp.Body.Close()
@@ -550,6 +567,23 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 						goto streamSuccess
 					}
 					b, errRead = io.ReadAll(httpResp.Body)
+				}
+			}
+		}
+		if httpResp.StatusCode == http.StatusBadRequest || httpResp.StatusCode == http.StatusUnprocessableEntity {
+			if clampedBody, ceiling, okClamp := clampPayloadMaxTokensFrom400(translated, httpResp.StatusCode, b); okClamp {
+				_ = httpResp.Body.Close()
+				log.Infof("openai compat executor: %d max_tokens ceiling on stream %s; auto-clamped max_tokens to %d and retrying", httpResp.StatusCode, baseModel, ceiling)
+				if retryReq, errRetryReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(clampedBody)); errRetryReq == nil {
+					retryReq.Header = httpReq.Header.Clone()
+					if retryResp, errRetry := httpClient.Do(retryReq); errRetry == nil {
+						httpResp = retryResp
+						translated = clampedBody
+						if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
+							goto streamSuccess
+						}
+						b, errRead = io.ReadAll(httpResp.Body)
+					}
 				}
 			}
 		}
