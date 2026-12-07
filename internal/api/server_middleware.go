@@ -195,11 +195,30 @@ func (w *unconsumedBodyHTTPResponseWriter) closeIfBodyUnconsumed(status int) {
 	_ = http.NewResponseController(w.ResponseWriter).SetReadDeadline(time.Unix(1, 0))
 }
 
+func normalizeDuplicateAPIPrefix(r *http.Request) {
+	if r == nil || r.URL == nil {
+		return
+	}
+	for strings.HasPrefix(r.URL.Path, "/v1/v1/") || r.URL.Path == "/v1/v1" {
+		r.URL.Path = "/v1" + strings.TrimPrefix(r.URL.Path, "/v1/v1")
+		if r.URL.RawPath != "" && strings.HasPrefix(r.URL.RawPath, "/v1/v1") {
+			r.URL.RawPath = "/v1" + strings.TrimPrefix(r.URL.RawPath, "/v1/v1")
+		}
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/v1beta/") || r.URL.Path == "/v1/v1beta" {
+		r.URL.Path = "/v1beta" + strings.TrimPrefix(r.URL.Path, "/v1/v1beta")
+		if r.URL.RawPath != "" && strings.HasPrefix(r.URL.RawPath, "/v1/v1beta") {
+			r.URL.RawPath = "/v1beta" + strings.TrimPrefix(r.URL.RawPath, "/v1/v1beta")
+		}
+	}
+}
+
 func wrapUnconsumedRequestBodyHandler(next http.Handler) http.Handler {
 	if next == nil {
 		return nil
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		normalizeDuplicateAPIPrefix(r)
 		if r == nil || r.Body == nil || r.Body == http.NoBody || (r.ContentLength == 0 && len(r.TransferEncoding) == 0) {
 			next.ServeHTTP(w, r)
 			return
