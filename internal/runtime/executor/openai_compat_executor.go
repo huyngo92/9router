@@ -272,6 +272,23 @@ func (e *OpenAICompatExecutor) executeWithCredentials(ctx context.Context, auth 
 				}
 			}
 		}
+		if httpResp.StatusCode == http.StatusRequestEntityTooLarge {
+			if slimBody, tpmLimit, okSlim := compactPayloadForTPM413(translated, httpResp.StatusCode, b); okSlim {
+				_ = httpResp.Body.Close()
+				log.Infof("openai compat executor: 413 TPM/ITPM cap (%d tokens) on %s; auto-compacted payload (%d -> %d bytes) and retrying", tpmLimit, baseModel, len(translated), len(slimBody))
+				if retryReq, errRetryReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(slimBody)); errRetryReq == nil {
+					retryReq.Header = httpReq.Header.Clone()
+					if retryResp, errRetry := httpClient.Do(retryReq); errRetry == nil {
+						httpResp = retryResp
+						translated = slimBody
+						if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
+							goto nonStreamSuccess
+						}
+						b, errRead = io.ReadAll(httpResp.Body)
+					}
+				}
+			}
+		}
 		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
 		if errRead != nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
@@ -545,6 +562,23 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 					if retryResp, errRetry := httpClient.Do(retryReq); errRetry == nil {
 						httpResp = retryResp
 						translated = clampedBody
+						if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
+							goto streamSuccess
+						}
+						b, errRead = io.ReadAll(httpResp.Body)
+					}
+				}
+			}
+		}
+		if httpResp.StatusCode == http.StatusRequestEntityTooLarge {
+			if slimBody, tpmLimit, okSlim := compactPayloadForTPM413(translated, httpResp.StatusCode, b); okSlim {
+				_ = httpResp.Body.Close()
+				log.Infof("openai compat executor: 413 TPM/ITPM cap (%d tokens) on stream %s; auto-compacted payload (%d -> %d bytes) and retrying", tpmLimit, baseModel, len(translated), len(slimBody))
+				if retryReq, errRetryReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(slimBody)); errRetryReq == nil {
+					retryReq.Header = httpReq.Header.Clone()
+					if retryResp, errRetry := httpClient.Do(retryReq); errRetry == nil {
+						httpResp = retryResp
+						translated = slimBody
 						if httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
 							goto streamSuccess
 						}

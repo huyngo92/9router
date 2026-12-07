@@ -57,7 +57,7 @@ jobs:
         run: |
           go test -v -run TestEnsureCloudBootstrapAndRuntimeOverrides ./cmd/server
           go test -v ./internal/onehubkeys ./internal/onehubopt
-          go test -v -run "TestOpenAICompatExecutor_AutoClampsMaxTokensOn402|TestOpenAICompatExecutor_GroqUserAgentAndCloudflare1010Retry" ./internal/runtime/executor
+          go test -v -run "TestOpenAICompatExecutor_AutoClampsMaxTokensOn402|TestOpenAICompatExecutor_GroqUserAgentAndCloudflare1010Retry|TestOpenAICompatExecutor_AutoCompactsClaudeCodePayloadOnGroq413" ./internal/runtime/executor
           go test -v -run TestFullSystemBackupZipAndCloudSafeRestore ./internal/api/handlers/management
 
       - name: Build ONEhub Proxy & Run Live /healthz Smoke Test

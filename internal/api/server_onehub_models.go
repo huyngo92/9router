@@ -882,6 +882,7 @@ func shouldRetryComboAttempt(status int, body []byte) bool {
 		http.StatusNotFound,
 		http.StatusRequestTimeout,
 		http.StatusConflict,
+		http.StatusRequestEntityTooLarge,
 		http.StatusUnprocessableEntity,
 		http.StatusTooManyRequests:
 		return true
@@ -1129,9 +1130,28 @@ func (w *preCommitFailoverWriter) Size() int {
 	return w.errBuf.Len()
 }
 
+func isUpstreamTokenLimit413Body(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	for _, needle := range []string{"tokens per minute", "itpm", "tpm", "\"type\":\"tokens\"", "\"type\": \"tokens\"", "request too large for model"} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *preCommitFailoverWriter) flushBufferedToOrigin() {
 	if w.committed {
 		return
+	}
+	// Translate unrecovered upstream TPM/ITPM 413 responses (e.g. Groq token-per-minute caps)
+	// to 429 Too Many Requests at the client boundary so Claude Code displays the true token-limit
+	// message instead of its hardcoded "Request too large (max 32MB) Accumulated images" banner.
+	if w.status == http.StatusRequestEntityTooLarge && isUpstreamTokenLimit413Body(w.errBuf.Bytes()) {
+		w.status = http.StatusTooManyRequests
 	}
 	w.commit()
 	if w.errBuf.Len() > 0 {
